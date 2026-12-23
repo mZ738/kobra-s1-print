@@ -8,13 +8,13 @@ The user interface is available in **English and German** (settings page, "Sprac
 
 ## Screenshots
 
-Demo data, no real printer. The screenshots show the German interface.
+Demo data, no real printer. The interface is available in English and German (setting "Language").
 
-| Overview and printer details | Sliced model with 3D preview |
+| Overview of all printers | Sliced model with 3D preview |
 |---|---|
-| ![Start page with two printers, one printing with two ACE units](docs/uebersicht.png) | ![Sliced model with print time, filament and 3D preview](docs/ergebnis.png) |
+| ![Start page with two printers, one printing with two ACE units](docs/overview.png) | ![Sliced model with print time, filament and 3D preview](docs/result.png) |
 | **Print dialog** | **Phone** |
-| ![Print dialog with printer choice and ACE slot assignment](docs/druckdialog.png) | ![Start page on a phone](docs/handy.png) |
+| ![Print dialog with printer choice and ACE slot assignment](docs/print-dialog.png) | ![Start page on a phone](docs/phone.png) |
 
 The printer drawings are the app's own simplified illustrations, not Anycubic artwork.
 
