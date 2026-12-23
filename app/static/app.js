@@ -403,7 +403,7 @@ ablage.addEventListener('drop', (e) => {
 
 // --- Slicen ---
 function ergebnisZeigen(j) {
-  zurStartseite('ergebnis');   // "Ansehen" im Verlauf fuehrt zur Ansicht auf der Startseite
+  zurStartseite('ergebnis');   // nach dem Slicen: Fokus auf das Ergebnis
   aktJob = j;
   $('w-zeit').textContent = j.werte.druckzeit || '–';
   $('w-filament').textContent = j.werte.filament_g ? `${j.werte.filament_g} g` : '–';
@@ -616,7 +616,12 @@ async function verlaufLaden() {
     const a = document.createElement('a'); a.className = 'knopf'; a.href = `/api/jobs/${j.job}/datei`; a.textContent = 'Datei'; a.dataset.rolle = 'datei';
     const d = document.createElement('button'); d.textContent = 'Nachdrucken'; d.dataset.rolle = 'nachdrucken'; d.onclick = () => druckDialog(j);
     const z = document.createElement('button'); z.textContent = 'Ansehen'; z.dataset.rolle = 'ansehen'; z.onclick = async () => {
-      await ansichtFuerJob(j); $('ansicht').scrollIntoView({ behavior: sanft(), block: 'center' });
+      // Ansicht liegt auf der Startseite: erst zurueck, dann Fokus auf die Ansichtswahl (1.12.0)
+      zurStartseite();
+      await ansichtFuerJob(j);
+      const w = document.querySelector('#ansicht-wahl .wahl[aria-checked="true"]') || document.querySelector('#ansicht-wahl .wahl');
+      if (w) w.focus({ preventScroll: true });
+      $('ansicht').scrollIntoView({ behavior: sanft(), block: 'center' });
     };
     const x = document.createElement('button'); x.textContent = 'Entfernen'; x.dataset.rolle = 'entfernen'; x.onclick = async () => { if (confirm('Auftrag entfernen?')) { await api(`/api/jobs/${j.job}`, { method: 'DELETE' }); verlaufLaden(); } };
     k.append(a, d, z, x); li.append(k); ul.appendChild(li);
