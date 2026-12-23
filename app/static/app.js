@@ -479,7 +479,8 @@ $('slice').addEventListener('click', async () => {
 function printDialog(j, keep = false) {
   curJob = j;
   const box = $('print-dialog');
-  const before = keep ? { bed: $('pd-bed').checked, calib: KALIB.map(([id]) => $(id).checked), open: $('f-calib').open, status: $('pd-status').textContent } : null;
+  const before = keep ? { bed: $('pd-bed').checked, calib: KALIB.map(([id]) => $(id).checked), open: $('f-calib').open, status: $('pd-status').textContent,
+    printer: box.dataset.printer, ace: Object.fromEntries([...document.querySelectorAll('.ace-select')].map((s) => [s.dataset.index, s.value])) } : null;
   box.dataset.printer = printerId;
   box.dataset.slots = slotsKey();
   box.hidden = false; $('pd-bed').checked = false; $('pd-status').textContent = '';
@@ -509,6 +510,9 @@ function printDialog(j, keep = false) {
       if (planned !== null && aceSlots.some((a) => a.index === planned)) s.value = planned; // slot chosen per colour when slicing (1.10.0)
       else if (single && chosenSlot !== null && aceSlots.some((a) => a.index === chosenSlot)) s.value = chosenSlot;
       else if (match) s.value = match.index;
+      // rebuilt for the same printer (e.g. language change): keep a slot chosen by hand, if it still exists
+      const kept = before && before.printer === printerId ? before.ace[String(f.index)] : undefined;
+      if (kept !== undefined && (kept === '' || aceSlots.some((a) => String(a.index) === kept))) s.value = kept;
       const w = document.createElement('span'); w.className = 'warning';
       const restCheck = () => {
         const sp = spools.find((x) => x.slot === Number(s.value)); const need = Number(f.grams || (single ? v.filament_g : 0));
@@ -592,6 +596,8 @@ function usageRow(b) {
 }
 // --- History as a page of its own (1.12.0): #history, Back at the top left and via browser/phone ---
 let fromStart = false, startScroll = 0;
+// old bookmarks of 1.x used #verlauf
+if (location.hash === '#verlauf') history.replaceState(null, '', '#history');
 function onHistory() { return location.hash === '#history'; }
 function pageTitle() { document.title = onHistory() ? `${t('history.title')} – ${t('app.title')}` : t('app.title'); }
 function pageShow(focus) {
