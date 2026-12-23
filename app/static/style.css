@@ -243,10 +243,10 @@ dialog#einstellungen[open] { animation: auftauchen .25s var(--weich) both; }
 .zurueck { gap: .35rem; padding: .5rem .9rem; }
 
 /* Uebersicht (1.12.0): Karten je Drucker mit gezeichnetem Bild. Animationen schaltet prefers-reduced-motion oben ab. */
-.uebersicht { max-width: 900px; margin: -.5rem auto 1rem; padding: 0 1rem; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: .75rem; }
+.uebersicht { max-width: 900px; margin: -.5rem auto 1rem; padding: 0 1rem; display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: .75rem; }
 .d-karte { display: grid; grid-template-columns: auto 1fr auto; gap: .35rem .75rem; align-items: center; text-align: left; padding: .75rem; border-radius: 12px; background: var(--karte); }
 .d-karte.gewaehlt { border-color: var(--akzent); box-shadow: inset 0 0 0 1px var(--akzent); }
-.d-bild svg { display: block; height: 96px; width: auto; }
+.d-bild svg { display: block; height: 124px; width: auto; }
 .d-text { display: grid; gap: .2rem; min-width: 0; justify-items: start; }
 .d-name { font-size: 1.05rem; }
 .d-info { font-size: .875rem; }

@@ -761,7 +761,12 @@ function spulenKurz() {
   spulen.forEach((sp) => {
     const li = document.createElement('li'); if (sp.fach === aktivesFach) li.className = 'aktiv';
     const n = document.createElement('span'); n.className = 'sk-name';
-    n.textContent = fachName(sp.fach);
+    // bei mehreren ACE kurz "Fach 1.2" sichtbar, der volle Name fuer Screenreader (1.12.0)
+    if (aceEinheiten > 1) {
+      const k = document.createElement('span'); k.setAttribute('aria-hidden', 'true'); k.textContent = `Fach ${fachKurz(sp.fach)}`;
+      const v = document.createElement('span'); v.className = 'sr-only'; v.textContent = fachName(sp.fach);
+      n.append(k, v);
+    } else n.textContent = fachName(sp.fach);
     const w = document.createElement('span'); w.className = 'sk-wert';
     w.textContent = !sp.belegt ? 'leer' : sp.rest_prozent !== undefined ? `${sp.rest_prozent} %${sp.rest_prozent < 15 ? ' · knapp' : ''}` : sp.material;
     if (sp.belegt) { const sr = document.createElement('span'); sr.className = 'sr-only'; sr.textContent = `, ${sp.material}`; n.appendChild(sr); }
