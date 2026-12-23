@@ -90,6 +90,10 @@ Details are in `app/drucker.py`.
 - **Several ACE units:** status, spools and drying are read per unit as the printer reports them (`multi_color_box`, one entry per unit). For a multi-colour print, the slot of unit 2–4 is sent as `ams_index = unit × 4 + slot` – the numbering [Rinkhals](https://github.com/jbatonnet/Rinkhals) uses. Whether the Kobra S1 expects exactly this has **not** been verified with a second unit; [anycubic_ha_local](https://github.com/chrisfore/anycubic_ha_local) refuses that case for the same reason. Please report results.
 - No slicer preview image in CLI mode.
 
+## Contributing
+
+Issues and pull requests are welcome – see [CONTRIBUTING.md](CONTRIBUTING.md). Security problems: [SECURITY.md](SECURITY.md). Changes per version: [CHANGELOG.md](CHANGELOG.md).
+
 ## License
 
 MIT – see `LICENSE`. Third-party components and their licenses: `THIRD_PARTY_NOTICES.md`.

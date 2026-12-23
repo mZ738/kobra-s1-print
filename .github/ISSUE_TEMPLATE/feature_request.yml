@@ -1,0 +1,19 @@
+name: Feature request
+description: Suggest an idea for the app
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would it solve?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+  - type: input
+    id: printer
+    attributes:
+      label: Printer setup
+      placeholder: Kobra S1, ACE 2 Pro
