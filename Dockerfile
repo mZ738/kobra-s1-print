@@ -30,7 +30,7 @@ LABEL org.opencontainers.image.title="kobra-s1-print" \
       org.opencontainers.image.description="Upload, auto-slice and print for the Anycubic Kobra S1 (LAN mode)" \
       org.opencontainers.image.source="https://github.com/mZ738/kobra-s1-print" \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.version="1.11.1-asn${ASN_VERSION}"
+      org.opencontainers.image.version="1.12.0-asn${ASN_VERSION}"
 COPY --from=holen /tmp/asn.deb /tmp/asn.deb
 # xvfb: the slicer needs a display even in command-line mode.
 # hadolint ignore=DL3008

@@ -32,7 +32,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from drucker import ERLAUBTE_MODELLE, Drucker, DruckerFehler
+from drucker import ERLAUBTE_MODELLE, FAECHER_JE_EINHEIT, MAX_EINHEITEN, Drucker, DruckerFehler
 from gedruckt import platte_stl
 from spulen import Spulen
 from transform import anwenden as transform_anwenden, masse as transform_masse
@@ -57,12 +57,15 @@ _lock = asyncio.Lock()
 # --- Einstellungen (1.11.0): Datei in DATA_DIR, Umgebungsvariablen sind die Vorbelegung ---
 log = logging.getLogger("druck")
 EINSTELLUNGEN = DATA_DIR / "einstellungen.json"
-STANDARD = {"drucker_ip": DRUCKER_IP, "takt_druck_s": 10, "takt_leer_s": 10, "keep_jobs": KEEP_JOBS,
+# Mehrere Drucker seit 1.12.0: Liste aus {id, name, ip}; DRUCKER_IP belegt nur den ersten vor
+MAX_DRUCKER = 8
+DRUCKER_ID_RE = re.compile(r"d\d{1,12}")
+STANDARD = {"drucker": [{"id": "d1", "name": "Kobra S1", "ip": DRUCKER_IP}] if DRUCKER_IP else [], "takt_druck_s": 10, "takt_leer_s": 10, "keep_jobs": KEEP_JOBS,
             "standard_qualitaet": "0.20mm Standard", "standard_material": "Anycubic PLA+",
             "qualitaeten_sichtbar": ["0.12mm Standard", "0.20mm Standard", "0.28mm Standard"],
             "materialien_sichtbar": ["Anycubic PLA+", "Anycubic PLA", "Anycubic PETG", "Anycubic TPU", "Generic PLA"]}
 # Feldnamen wie die Beschriftungen auf der Einstellungsseite, damit eine Fehlermeldung das Feld eindeutig nennt
-FELDNAME = {"drucker_ip": "IP-Adresse des Druckers", "takt_druck_s": "Abfragetakt während eines Drucks",
+FELDNAME = {"drucker": "Drucker", "drucker_ip": "IP-Adresse des Druckers", "takt_druck_s": "Abfragetakt während eines Drucks",
             "takt_leer_s": "Abfragetakt sonst", "keep_jobs": "Gespeicherte Aufträge", "standard_qualitaet": "Vorauswahl Qualität",
             "standard_material": "Vorauswahl Material", "qualitaeten_sichtbar": "Sichtbare Qualitätsstufen",
             "materialien_sichtbar": "Sichtbare Materialien"}
@@ -70,30 +73,62 @@ BEREICH = {"takt_druck_s": (2, 60), "takt_leer_s": (2, 60), "keep_jobs": (5, 200
 
 
 class EinstFehler(ValueError):
-    def __init__(self, feld: str, text: str):
-        super().__init__(f"{FELDNAME[feld]}: {text}")
+    def __init__(self, feld: str, text: str, name: str | None = None):
+        super().__init__(f"{name or FELDNAME.get(feld, feld)}: {text}")
         self.feld = feld
 
 
-def _ip_pruefen(v) -> str:
+def _ip_pruefen(v, feld: str = "drucker_ip", name: str | None = None) -> str:
     if not isinstance(v, str):
-        raise EinstFehler("drucker_ip", "Text erwartet.")
+        raise EinstFehler(feld, "Text erwartet.", name)
     ip = v.strip()
     if not ip:
         return ""
     try:
         a = ipaddress.ip_address(ip)
     except ValueError:
-        raise EinstFehler("drucker_ip", "keine gültige IP-Adresse.")
+        raise EinstFehler(feld, "keine gültige IP-Adresse.", name)
     if a.version != 4 or not a.is_private or a.is_loopback or a.is_unspecified or a.is_link_local:
-        raise EinstFehler("drucker_ip", "nur private IPv4-Adressen im lokalen Netz, z. B. 192.168.1.50.")
+        raise EinstFehler(feld, "nur private IPv4-Adressen im lokalen Netz, z. B. 192.168.1.50.", name)
     return ip
+
+
+def _drucker_liste_pruefen(v) -> list:
+    """Druckerliste (1.12.0). Feldnamen drucker-<n>-name/-ip passen zu den Eingabefeldern der Einstellungsseite."""
+    if not isinstance(v, list):
+        raise EinstFehler("drucker", "Liste erwartet.")
+    if len(v) > MAX_DRUCKER:
+        raise EinstFehler("drucker", f"höchstens {MAX_DRUCKER} Drucker.")
+    aus, ips = [], set()
+    for n, d in enumerate(v):
+        if not isinstance(d, dict):
+            raise EinstFehler("drucker", "Eintrag ungültig.")
+        name = d.get("name")
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 40:
+            raise EinstFehler(f"drucker-{n}-name", "1 bis 40 Zeichen.", f"Name von Drucker {n + 1}")
+        ip = _ip_pruefen(d.get("ip", ""), f"drucker-{n}-ip", f"IP-Adresse von Drucker {n + 1}")
+        if not ip:
+            raise EinstFehler(f"drucker-{n}-ip", "bitte eine Adresse eingeben.", f"IP-Adresse von Drucker {n + 1}")
+        if ip in ips:
+            raise EinstFehler(f"drucker-{n}-ip", "steht schon bei einem anderen Drucker.", f"IP-Adresse von Drucker {n + 1}")
+        ips.add(ip)
+        did = d.get("id")
+        if not (isinstance(did, str) and DRUCKER_ID_RE.fullmatch(did)) or any(x["id"] == did for x in aus):
+            did = None
+        aus.append({"id": did, "name": name.strip(), "ip": ip})
+    for x in aus:  # neue Drucker: eindeutige Kennung, nie die eines frueher entfernten (eigene Spulendatei)
+        if x["id"] is None:
+            k = int(time.time() * 1000) % 10**12
+            while any(y["id"] == f"d{k}" for y in aus):
+                k += 1
+            x["id"] = f"d{k}"
+    return aus
 
 
 def _wert_pruefen(k: str, v, profile: dict | None = None):
     """Ein Wert der Einstellungen; profile=None beim Laden (Profilnamen sind dann noch nicht bekannt)."""
-    if k == "drucker_ip":
-        return _ip_pruefen(v)
+    if k == "drucker":
+        return _drucker_liste_pruefen(v)
     if k in BEREICH:
         if isinstance(v, bool) or not isinstance(v, (int, float, str)):
             raise EinstFehler(k, "ganze Zahl erwartet.")
@@ -130,6 +165,9 @@ def _einst() -> dict:
     if not isinstance(roh, dict):
         log.warning("einstellungen.json ist kein Objekt, Vorbelegung gilt")
         return e
+    if "drucker" not in roh and "drucker_ip" in roh:  # Stand bis 1.11.x: ein Drucker
+        ip = roh["drucker_ip"]
+        roh["drucker"] = [{"id": "d1", "name": "Kobra S1", "ip": ip}] if isinstance(ip, str) and ip.strip() else []
     for k in STANDARD:
         if k in roh:
             try:
@@ -152,42 +190,61 @@ def _einst_pruefen(roh) -> dict:
     return e
 
 
-_e0 = _einst()
-_drucker_obj = Drucker(_e0["drucker_ip"]) if _e0["drucker_ip"] else None
-drucker = _drucker_obj
-if _drucker_obj:
-    _drucker_obj.takt_druck, _drucker_obj.takt_leer = _e0["takt_druck_s"], _e0["takt_leer_s"]
-spulen = Spulen(DATA_DIR / "spulen.json")
+# --- Drucker und Spulenbestand je Drucker (1.12.0) ---
+DRUCKER: dict[str, Drucker] = {}   # Reihenfolge wie in den Einstellungen
+SPULEN: dict[str, Spulen] = {}
 
 
-def _spulen_aus_berichten():
-    if not _drucker_obj:
-        return
-    z = _drucker_obj.zustand()
-    box = (((z.get("ace") or {}).get("multi_color_box")) or [{}])[0] or {}
-    info = z.get("info") or {}
-    spulen.aktualisieren(box.get("slots") or [], box.get("loaded_slot"), info.get("project"), info.get("last_project"))
+def _spulen_fuer(did: str) -> Spulen:
+    """Der erste Drucker (d1, Stand bis 1.11.x) behaelt spulen.json, jeder weitere bekommt eine eigene Datei."""
+    if did not in SPULEN:
+        SPULEN[did] = Spulen(DATA_DIR / ("spulen.json" if did == "d1" else f"spulen-{did}.json"))
+    return SPULEN[did]
 
 
-if drucker:
-    drucker.bei_bericht = _spulen_aus_berichten
-    drucker.start()
+def _bericht_fuer(did: str):
+    def bericht():
+        d = DRUCKER.get(did)
+        if not d:
+            return
+        z = d.zustand()
+        a = z.get("ace_flach") or {}
+        info = z.get("info") or {}
+        _spulen_fuer(did).aktualisieren(a.get("faecher") or [], a.get("geladen"), info.get("project"), info.get("last_project"))
+    return bericht
 
 
 def _einst_anwenden(e: dict):
-    """Drucker-IP und Takt zur Laufzeit uebernehmen, ohne Neustart der App (blockiert kurz, im Threadpool aufrufen)."""
-    global drucker, _drucker_obj
-    ip = e["drucker_ip"]
-    if ip and not _drucker_obj:
-        _drucker_obj = Drucker(ip)
-        _drucker_obj.bei_bericht = _spulen_aus_berichten
-    if _drucker_obj:
-        _drucker_obj.takt_setzen(e["takt_druck_s"], e["takt_leer_s"])
-        if ip != _drucker_obj.ip:
-            _drucker_obj.ip_setzen(ip)
-        if ip:
-            _drucker_obj.start()
-    drucker = _drucker_obj if ip else None
+    """Druckerliste und Takt zur Laufzeit uebernehmen, ohne Neustart der App (blockiert kurz, im Threadpool aufrufen)."""
+    soll = {d["id"]: d for d in e["drucker"]}
+    for did in [x for x in DRUCKER if x not in soll]:
+        DRUCKER.pop(did).beenden()
+    for did, d in soll.items():
+        obj = DRUCKER.get(did)
+        if not obj:
+            obj = Drucker(d["ip"], d["name"])
+            obj.bei_bericht = _bericht_fuer(did)
+            _spulen_fuer(did)
+            DRUCKER[did] = obj
+        obj.name = d["name"]
+        obj.takt_setzen(e["takt_druck_s"], e["takt_leer_s"])
+        if obj.ip != d["ip"]:
+            obj.ip_setzen(d["ip"])
+        obj.start()
+    neu = {did: DRUCKER[did] for did in soll}
+    DRUCKER.clear()
+    DRUCKER.update(neu)
+
+
+def _wahl(request: Request, did: str | None = None):
+    """Gewaehlter Drucker: ?d=<id> (oder Feld drucker im Rumpf); ohne Angabe der erste. Unbekannte Kennung = keiner."""
+    did = did or request.query_params.get("d") or ""
+    if did:
+        return (did, DRUCKER[did]) if did in DRUCKER else (None, None)
+    return next(iter(DRUCKER.items()), (None, None))
+
+
+_einst_anwenden(_einst())
 
 
 def _passwort() -> bytes:
@@ -259,7 +316,8 @@ def _profile(art: str) -> list[dict]:
 
 async def optionen(request: Request):
     return JSONResponse({"duese": DUESE, "qualitaet": _profile("process"), "material": _profile("filament"),
-                         "slicer": os.environ.get("ASN_VERSION", ""), "drucker": bool(drucker), "einstellungen": _einst()})
+                         "slicer": os.environ.get("ASN_VERSION", ""), "drucker": bool(DRUCKER),
+                         "drucker_liste": [{"id": k, "name": d.name} for k, d in DRUCKER.items()], "einstellungen": _einst()})
 
 
 def _gcode_werte(gcode: Path) -> dict:
@@ -701,7 +759,11 @@ async def verlauf(request: Request):
     """Auftraege aus der App und gezaehlte Drucke in einer Liste (1.11.0). Ein Auftrag traegt seine Buchungen,
     Drucke ohne Auftrag in der App (fremd oder Auftrag entfernt) stehen als eigener Eintrag."""
     liste = []
-    buchungen = spulen.alle_buchungen()
+    buchungen = []
+    for did, d in DRUCKER.items():  # alle Drucker; jede Buchung traegt den Druckernamen (1.12.0)
+        for b in _spulen_fuer(did).alle_buchungen():
+            buchungen.append({**b, "drucker": d.name, "drucker_id": did})
+    buchungen.sort(key=lambda b: b.get("zeit") or "", reverse=True)
     je_job = {}
     for b in buchungen:
         if b.get("job"):
@@ -710,7 +772,7 @@ async def verlauf(request: Request):
         if (jd / "info.json").exists():
             i = _info(jd)
             eintrag = {k: i.get(k) for k in ("job", "zeit", "modell", "qualitaet", "material", "groesse", "drehung",
-                                               "kopien", "werte", "filamente", "gedruckt", "verkleinert", "stuetzen", "farben")}
+                                               "kopien", "werte", "filamente", "gedruckt", "gedruckt_auf", "verkleinert", "stuetzen", "farben")}
             eintrag["buchungen"] = je_job.pop(i.get("job"), [])
             eintrag["art"] = "auftrag"
             liste.append(eintrag)
@@ -760,16 +822,30 @@ async def vorlagen(request: Request):
 
 # --- Drucker (siehe drucker.py) ---
 def _ohne_drucker():
-    return _fehler("Kein Drucker angebunden (Einstellungen: IP-Adresse des Druckers).", 503)
+    return _fehler("Kein Drucker angebunden (Einstellungen: Drucker hinzufügen).", 503)
 
 
 async def status(request: Request):
+    did, drucker = _wahl(request)
     if not drucker:
         return JSONResponse({"angebunden": False})
-    return JSONResponse({"angebunden": True, **drucker.zustand()})
+    return JSONResponse({"angebunden": True, "id": did, "name": drucker.name, **drucker.zustand()})
+
+
+async def alle_drucker(request: Request):
+    """Kurzer Zustand aller Drucker fuer den Umschalter (1.12.0)."""
+    aus = []
+    for did, d in DRUCKER.items():
+        z = d.zustand()
+        i = z.get("info") or {}
+        p = i.get("project") or {}
+        aus.append({"id": did, "name": d.name, "verbunden": z["verbunden"],
+                    "zustand": str(p.get("state") or i.get("state") or "").lower(), "fortschritt": p.get("progress")})
+    return JSONResponse(aus)
 
 
 async def bett_frei(request: Request):
+    _, drucker = _wahl(request)
     if not drucker:
         return _ohne_drucker()
     drucker.bett_frei = True
@@ -785,16 +861,25 @@ async def drucken(request: Request):
     jd = _jobdir(request)
     if not jd:
         return Response(status_code=404)
+    d = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+    d = d if isinstance(d, dict) else {}
+    did, drucker = _wahl(request, str(d.get("drucker") or "") or None)
     if not drucker:
         return _ohne_drucker()
-    d = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+    spulen = _spulen_fuer(did)
     i = _info(jd)
     zuordnung = []
     for f in i.get("filamente", []):
         fach = (d.get("ace") or {}).get(str(f["index"]))
         if fach is None:
             continue
-        zuordnung.append({"paint_index": f["index"], "ams_index": int(fach), "paint_color": _hex_rgb(f.get("farbe")),
+        try:
+            fach = int(fach)
+        except (TypeError, ValueError):
+            return _fehler("ACE-Fach ungültig.")
+        if not 0 <= fach < FAECHER_JE_EINHEIT * MAX_EINHEITEN:
+            return _fehler("ACE-Fach ungültig.")
+        zuordnung.append({"paint_index": f["index"], "ams_index": fach, "paint_color": _hex_rgb(f.get("farbe")),
                           "ams_color": _hex_rgb((d.get("ace_farbe") or {}).get(str(fach), f.get("farbe"))),
                           "material_type": f.get("typ", "")})
     name = Path(i["modell"]).stem + ".gcode"
@@ -814,13 +899,16 @@ async def drucken(request: Request):
     except Exception as e:
         spulen.vormerken({})
         return _fehler(f"Druckstart fehlgeschlagen ({type(e).__name__}).", 502)
+    auf = i.setdefault("gedruckt_auf", [""] * len(i.get("gedruckt", [])))
     i.setdefault("gedruckt", []).append(time.strftime("%Y-%m-%d %H:%M"))
+    auf.append(drucker.name)
     (jd / "info.json").write_text(json.dumps(i, ensure_ascii=False), encoding="utf-8")
     trocknung = None
     if zuordnung:  # nur mit ACE; ein Fehler hier haelt den laufenden Druck nicht auf
         minuten = _trocken_minuten((i.get("werte") or {}).get("druckzeit", ""))
         try:
-            ergebnis = await run_in_threadpool(drucker.trocknen, TROCKNEN_TEMP, minuten)
+            einheiten = {z["ams_index"] // FAECHER_JE_EINHEIT for z in zuordnung}
+            ergebnis = await run_in_threadpool(drucker.trocknen, TROCKNEN_TEMP, minuten, einheiten)
             trocknung = {"ok": True, "status": ergebnis, "temp": TROCKNEN_TEMP, "minuten": minuten}
         except Exception as e:
             trocknung = {"ok": False, "fehler": str(e) if isinstance(e, DruckerFehler) else type(e).__name__}
@@ -828,6 +916,7 @@ async def drucken(request: Request):
 
 
 async def befehl(request: Request):
+    _, drucker = _wahl(request)
     if not drucker:
         return _ohne_drucker()
     try:
@@ -839,6 +928,7 @@ async def befehl(request: Request):
 
 async def kamera(request: Request):
     """FLV-Strom des Druckers durchreichen (Browser: mpegts.js)."""
+    _, drucker = _wahl(request)
     if not drucker:
         return _ohne_drucker()
     try:
@@ -860,16 +950,28 @@ async def startseite(request: Request):
     return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-store"})
 
 
+def _spulen_wahl(request: Request):
+    did, _ = _wahl(request)
+    return _spulen_fuer(did) if did else None
+
+
 async def spulen_liste(request: Request):
-    return JSONResponse({"angebunden": bool(drucker), **spulen.liste()})
+    spulen = _spulen_wahl(request)
+    if not spulen:
+        return JSONResponse({"angebunden": False, "faecher": [], "buchungen": [], "offen_anzahl": 0,
+                             "letzte_buchung": None, "laufender_auftrag": None})
+    return JSONResponse({"angebunden": True, **spulen.liste()})
 
 
 async def spulen_buchung(request: Request):
     """Offene Buchung (Fach unklar) einem Fach zuordnen oder ignorieren (1.9.0)."""
+    spulen = _spulen_wahl(request)
+    if not spulen:
+        return _ohne_drucker()
     d = await request.json()
     fach = d.get("fach")
     if fach is not None:
-        fach = int(_zahl(fach, -1, -1, 15))
+        fach = int(_zahl(fach, -1, -1, FAECHER_JE_EINHEIT * MAX_EINHEITEN - 1))
         if fach < 0:
             return _fehler("Fach angeben.")
     try:
@@ -880,6 +982,9 @@ async def spulen_buchung(request: Request):
 
 
 async def spulen_aendern(request: Request):
+    spulen = _spulen_wahl(request)
+    if not spulen:
+        return _ohne_drucker()
     try:
         fach = int(request.path_params["fach"])
         if request.path_params["aktion"] == "gewicht":
@@ -917,7 +1022,8 @@ async def einstellungen_test(request: Request):
     """Verbindungstest fuer eine Drucker-IP, ohne umzustellen. Gibt nur unkritische Felder zurueck (kein Token)."""
     try:
         roh = await request.json()
-        ip = _ip_pruefen((roh if isinstance(roh, dict) else {}).get("drucker_ip", ""))
+        roh = roh if isinstance(roh, dict) else {}
+        ip = _ip_pruefen(roh.get("ip", roh.get("drucker_ip", "")))
         if not ip:
             raise EinstFehler("drucker_ip", "bitte eine Adresse eingeben.")
     except EinstFehler as f:
@@ -936,7 +1042,7 @@ async def einstellungen_test(request: Request):
 
 
 async def gesund(request: Request):
-    return JSONResponse({"ok": Path(SLICER).exists(), "drucker": bool(drucker)})
+    return JSONResponse({"ok": Path(SLICER).exists(), "drucker": bool(DRUCKER)})
 
 
 app = Starlette(
@@ -955,6 +1061,7 @@ app = Starlette(
         Route("/api/jobs/{job}", loeschen, methods=["DELETE"]),
         Route("/api/jobs/{job}/drucken", drucken, methods=["POST"]),
         Route("/api/drucker/status", status),
+        Route("/api/drucker/alle", alle_drucker),
         Route("/api/drucker/bett-frei", bett_frei, methods=["POST"]),
         Route("/api/drucker/befehl/{aktion}", befehl, methods=["POST"]),
         Route("/api/drucker/kamera", kamera),

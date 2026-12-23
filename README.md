@@ -12,15 +12,18 @@ The user interface is currently **German only**, and so are the code comments.
 - Auto-slice with the Slicer Next command line (headless via `xvfb`): quality, material, scale, rotation, copies, supports, presets
 - Print time, filament (g), layers; download of the `.gcode.3mf`
 - Print start over LAN, including ACE slot assignment and multi-colour prints (one slot per part, colours from 3MF files)
+- **Several printers** (up to 8) with a switcher at the top; the print dialog asks which printer to use
+- **Up to four ACE units** per printer (16 slots), see "Known limits"
 - Live printer card: state, progress, layer, remaining time and finish time, nozzle/bed temperature, fans, ACE temperature/humidity, camera
 - Spool tracking per ACE slot (estimated from the filament length the printer reports), consumption per print in the history, prints from other sources detected
-- Settings page: printer IP with connection test, polling interval, defaults
+- Settings page: printers (name, IP, connection test), polling interval, defaults
 
 ## Tested with
 
 - Kobra S1 with ACE 2 Pro, printer in LAN mode
 - Anycubic Slicer Next 2.0.0.7 for Linux
 - Kobra S1 Max is accepted by the code but **untested**
+- Several printers and several ACE units: tested with one real printer and one ACE 2 Pro; the rest with simulated data
 
 ## Quick start
 
@@ -31,7 +34,7 @@ cd kobra-s1-print
 docker compose up -d --build
 ```
 
-Open `http://<host>:8080/`. The printer IP can also be set later on the settings page (gear icon).
+Open `http://<host>:8080/`. Printers are added on the settings page (gear icon); `DRUCKER_IP` only pre-fills the first one.
 
 The build downloads the Slicer Next `.deb` from Anycubic and three.js/mpegts.js from jsDelivr; all are pinned by SHA-256.
 
@@ -39,7 +42,7 @@ The build downloads the Slicer Next `.deb` from Anycubic and three.js/mpegts.js 
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DRUCKER_IP` | empty | Printer IP. Default for the settings page; empty = no printer |
+| `DRUCKER_IP` | empty | IP of a first printer if the settings page has none yet; empty = no printer. More printers: settings page |
 | `KEEP_JOBS` | `30` | Number of sliced jobs kept in `/data/jobs` (default for the settings page) |
 | `MAX_UPLOAD_MB` | `200` | Upload limit |
 | `SLICE_TIMEOUT` | `900` | Seconds before a slice is aborted |
@@ -48,7 +51,7 @@ The build downloads the Slicer Next `.deb` from Anycubic and three.js/mpegts.js 
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | IP(s) of a reverse proxy whose `X-Forwarded-*` headers uvicorn trusts |
 | `TZ` | – | Time zone for timestamps |
 
-Data lives in the volume mounted at `/data`: `jobs/`, `vorlagen.json` (presets), `spulen.json` (spools), `einstellungen.json` (settings page).
+Data lives in the volume mounted at `/data`: `jobs/`, `vorlagen.json` (presets), `spulen.json` (spools of the first printer, further printers `spulen-<id>.json`), `einstellungen.json` (settings page).
 
 ## Security
 
@@ -71,6 +74,7 @@ Details are in `app/drucker.py`.
 - Slicer Next 2.0.0.7 crashes on `--scale` and `--rotate`; the app transforms the model itself before slicing (`app/transform.py`).
 - Some 3MF files that claim to be Bambu Studio projects crash the slicer; the app retries once with a cleaned copy that contains only the meshes.
 - The printer only reports its **last** job. Prints that finish while the app is not running are not counted.
+- **Several ACE units:** status, spools and drying are read per unit as the printer reports them (`multi_color_box`, one entry per unit). For a multi-colour print, the slot of unit 2–4 is sent as `ams_index = unit × 4 + slot` – the numbering [Rinkhals](https://github.com/jbatonnet/Rinkhals) uses. Whether the Kobra S1 expects exactly this has **not** been verified with a second unit; [anycubic_ha_local](https://github.com/chrisfore/anycubic_ha_local) refuses that case for the same reason. Please report results.
 - No slicer preview image in CLI mode.
 
 ## License

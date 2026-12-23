@@ -67,9 +67,55 @@ def _aes_cbc_entschluesseln(text_b64: str, key: bytes, iv: bytes) -> bytes:
     return u.update(roh) + u.finalize()
 
 
+FAECHER_JE_EINHEIT = 4
+MAX_EINHEITEN = 4
+
+
+def ace_aufbereiten(ace: dict) -> dict:
+    """Alle ACE-Einheiten flach (1.12.0): Fachnummer = Einheit * 4 + Fach, beide ab 0.
+
+    Der Drucker meldet je Einheit ein Element in multi_color_box (id ab 0, slots mit index 0..3,
+    loaded_slot). Wie der Druckstart (ams_box_mapping.ams_index) die Faecher einer zweiten Einheit
+    zaehlt, ist am Kobra S1 nicht gemessen. ANNAHME nach Rinkhals (apps/40-moonraker/mmu_ace.py:
+    global_gate = unit_id * 4 + local_gate, als ams_index gesendet). Fuer Einheit 0 aendert sich nichts.
+    """
+    faecher, einheiten, geladen = [], [], None
+    for b in (ace or {}).get("multi_color_box") or []:
+        if not isinstance(b, dict):
+            continue
+        try:
+            bid = max(0, int(b.get("id") or 0))
+        except (TypeError, ValueError):
+            bid = 0
+        if bid >= MAX_EINHEITEN or any(e["id"] == bid for e in einheiten):
+            continue
+        einheiten.append({"id": bid, "temp": b.get("temp"), "humidity": b.get("humidity"),
+                          "drying_status": b.get("drying_status") or {}})
+        for i, s in enumerate(b.get("slots") or []):
+            if not isinstance(s, dict):
+                continue
+            try:
+                lokal = int(s.get("index", i))
+            except (TypeError, ValueError):
+                lokal = i
+            if not 0 <= lokal < FAECHER_JE_EINHEIT:
+                continue
+            s2 = dict(s)
+            s2["index"], s2["einheit"] = bid * FAECHER_JE_EINHEIT + lokal, bid
+            faecher.append(s2)
+        ls = b.get("loaded_slot")
+        if geladen is None and isinstance(ls, int) and not isinstance(ls, bool) and 0 <= ls < FAECHER_JE_EINHEIT:
+            geladen = bid * FAECHER_JE_EINHEIT + ls
+    einheiten.sort(key=lambda e: e["id"])
+    faecher.sort(key=lambda s: s["index"])
+    return {"faecher": faecher, "einheiten": einheiten, "geladen": geladen}
+
+
 class Drucker:
-    def __init__(self, ip: str):
+    def __init__(self, ip: str, name: str = ""):
         self.ip = ip.strip()
+        self.name = name
+        self._ende = False
         self.info = {}
         self.zugang = {}
         self.berichte = {}          # letzter Bericht je Typ
@@ -143,7 +189,7 @@ class Drucker:
             # Waehrend eines Drucks im kurzen Takt nur info, tempature und das ACE (loaded_slot fuer die
             # Spulenzaehlung), Luefter und Licht hoechstens alle 10 s.
             letzte_voll = 0.0
-            while True:
+            while not self._ende:
                 druckt = False
                 try:
                     ip = self.ip
@@ -169,6 +215,11 @@ class Drucker:
                     self._wecken.wait(max(2, min(60, takt if isinstance(takt, (int, float)) else 10)) if self.ip else 2)
                     self._wecken.clear()
         threading.Thread(target=schleife, daemon=True).start()
+
+    def beenden(self):
+        """Drucker aus den Einstellungen entfernt: Verbindung trennen, Abfrage-Thread laeuft aus."""
+        self._ende = True
+        self.ip_setzen("")
 
     def takt_setzen(self, druck_s, leer_s):
         self.takt_druck, self.takt_leer = int(druck_s), int(leer_s)
@@ -250,7 +301,7 @@ class Drucker:
         ace = (b.get("multiColorBox") or {}).get("data") or {}
         return {"verbunden": bool(self._mqtt) and alter is not None and alter < 60, "fehler": self.fehler,
                 "alter_s": round(alter, 1) if alter is not None else None, "bett_frei": self.bett_frei,
-                "druck": p, "info": i, "temperatur": t, "ace": ace}
+                "druck": p, "info": i, "temperatur": t, "ace": ace, "ace_flach": ace_aufbereiten(ace)}
 
     def ist_frei(self):
         z = self.zustand()
@@ -309,25 +360,32 @@ class Drucker:
             raise DruckerFehler(f"Drucker hat den Start abgelehnt (code {code}).")
         return antwort
 
-    def trocknen(self, temp: int, minuten: int) -> str:
+    def trocknen(self, temp: int, minuten: int, einheiten=None) -> str:
         """ACE-Trocknung einschalten (multiColorBox/setDry). Laeuft schon eine, bleibt sie unberuehrt.
         Form der Nachricht: am Geraet mitgeschnitten in chrisfore/anycubic_ha_local,
         research/PROTOCOL-VALIDATED.md (Beispiel target_temp 45, duration 240 = Minuten).
-        Trocknen waehrend eines Drucks ist dort ausdruecklich moeglich (Issue #24)."""
-        boxen = (self.zustand()["ace"] or {}).get("multi_color_box") or []
-        if not boxen:
+        Trocknen waehrend eines Drucks ist dort ausdruecklich moeglich (Issue #24).
+        einheiten: ACE-Einheiten (id), die der Druck nutzt; None = die erste (1.12.0). Je Einheit eine
+        Nachricht, weil nur die Form mit einer Einheit am Geraet belegt ist."""
+        alle = (self.zustand()["ace_flach"] or {}).get("einheiten") or []
+        if not alle:
             raise DruckerFehler("Kein ACE gemeldet.")
-        box = boxen[0] or {}
-        if ((box.get("drying_status") or {}).get("status")) == 1:
-            return "laeuft bereits"
-        daten = {"multi_color_box": [{"id": int(box.get("id") or 0),
-                                      "drying_status": {"status": 1, "target_temp": int(temp), "duration": int(minuten)}}]}
-        antwort = self._senden_und_warten("multiColorBox", "setDry", daten, timeout=10)
-        code = (antwort or {}).get("code")
-        if code not in (200, None):
-            raise DruckerFehler(f"ACE hat die Trocknung abgelehnt (code {code}).")
+        ziel = [e for e in alle if e["id"] in einheiten] if einheiten else alle[:1]
+        if not ziel:
+            raise DruckerFehler("Die gewählte ACE-Einheit meldet sich nicht.")
+        eingeschaltet = False
+        for box in ziel:
+            if (box.get("drying_status") or {}).get("status") == 1:
+                continue
+            daten = {"multi_color_box": [{"id": int(box["id"]),
+                                          "drying_status": {"status": 1, "target_temp": int(temp), "duration": int(minuten)}}]}
+            antwort = self._senden_und_warten("multiColorBox", "setDry", daten, timeout=10)
+            code = (antwort or {}).get("code")
+            if code not in (200, None):
+                raise DruckerFehler(f"ACE {box['id'] + 1} hat die Trocknung abgelehnt (code {code}).")
+            eingeschaltet = True
         self.senden("multiColorBox", "getInfo")  # Zustand mit drying_status frisch holen
-        return "eingeschaltet"
+        return "eingeschaltet" if eingeschaltet else "laeuft bereits"
 
     def befehl(self, aktion: str):
         if aktion not in ("pause", "resume", "stop"):

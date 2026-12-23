@@ -17,6 +17,17 @@ let farbKey = '';
 let aktivesFach = null;
 let gewaehltesFach = (() => { try { const v = localStorage.getItem('fach'); return v === null ? null : Number(v); } catch { return null; } })();
 
+// --- Mehrere Drucker, mehrere ACE-Einheiten (1.12.0) ---
+let druckerListe = [];
+let druckerId = (() => { try { return localStorage.getItem('drucker') || ''; } catch { return ''; } })();
+let aceEinheiten = 1;
+// Drucker-bezogene Pfade tragen die Kennung des gewaehlten Druckers
+function dq(pfad, id = druckerId) { return id ? `${pfad}${pfad.includes('?') ? '&' : '?'}d=${encodeURIComponent(id)}` : pfad; }
+// Fachnummer ab 0 ueber alle Einheiten: Einheit * 4 + Fach
+function fachName(i) { i = Number(i); return aceEinheiten > 1 ? `ACE ${Math.floor(i / 4) + 1} · Fach ${(i % 4) + 1}` : `Fach ${i + 1}`; }
+function fachKurz(i) { i = Number(i); return aceEinheiten > 1 ? `${Math.floor(i / 4) + 1}.${(i % 4) + 1}` : String(i + 1); }
+function druckerName(id = druckerId) { return (druckerListe.find((d) => d.id === id) || {}).name || ''; }
+
 async function api(pfad, opt = {}) {
   const r = await fetch(pfad, opt);
   let j = {};
@@ -85,6 +96,9 @@ function profileZeigen(vorwahl) {
 async function laden() {
   optionen = await api('/api/optionen');
   druckerDa = optionen.drucker;
+  druckerListe = optionen.drucker_liste || [];
+  if (!druckerListe.some((d) => d.id === druckerId)) druckerId = (druckerListe[0] || {}).id || '';
+  wahlZeichnen();
   profileZeigen(true);
   $('fuss').textContent = `Slicer Next ${optionen.slicer} · ${optionen.duese}`;
   await vorlagenLaden(); anpassenText(); await verlaufLaden(); druckerAbfragen();
@@ -247,7 +261,7 @@ function empfehlungZeigen(e) {
   zeilen.push(`Der Ersteller druckte mit „${e.profil.split(' @')[0] || '?'}“${/@/.test(e.profil) ? ' (' + e.profil.split('@')[1].replace(/ 0\.\d nozzle.*$/, '').trim() + ')' : ''}, ${e.filament || 'Filament ?'}${e.farbe ? ' ' + e.farbe : ''}, ${e.stuetzen ? 'mit Stützen (' + e.stuetzenTyp + ')' : 'ohne Stützen'}${e.randBreite ? ', Rand ' + e.randBreite + ' mm' : ''}.`);
   const vorschlag = [];
   if (e.stufe) vorschlag.push(`Qualität „${e.stufe.q.name}“` + (e.hq && !e.stufe.hq ? ' (diese Schichthöhe gibt es für den S1 nur als Standard)' : ''));
-  if (e.fach) vorschlag.push(`Fach ${e.fach.index + 1} (${e.fach.typ || '?'}, Farbe am nächsten an ${e.farbe})`);
+  if (e.fach) vorschlag.push(`${fachName(e.fach.index)} (${e.fach.typ || '?'}, Farbe am nächsten an ${e.farbe})`);
   // Stuetzen wie beim Ersteller (1.8.0): tree* -> Baum, sonst Normal; ohne Stuetzen -> aus
   const stuetzen = e.stuetzen ? (/^tree/i.test(e.stuetzenTyp) ? 'baum' : 'normal') : 'aus';
   vorschlag.push(STUETZEN_NAME[stuetzen]);
@@ -336,8 +350,8 @@ function mehrfarbZeichnen() {
     const akt = mfFach(k);
     belegt.forEach((sp) => {
       const b = document.createElement('button'); b.type = 'button'; b.className = 'wahl fach klein'; b.setAttribute('role', 'radio');
-      b.setAttribute('aria-checked', String(sp.fach === akt)); b.setAttribute('aria-label', `${name}: Fach ${sp.fach + 1}, ${sp.material}`);
-      b.append(farbfleck(sp.farbe), String(sp.fach + 1));
+      b.setAttribute('aria-checked', String(sp.fach === akt)); b.setAttribute('aria-label', `${name}: ${fachName(sp.fach)}, ${sp.material}`);
+      b.append(farbfleck(sp.farbe), fachKurz(sp.fach));
       b.onclick = () => { mf.wahl[k] = sp.fach; mehrfarbZeichnen(); farbeSetzen(); };
       g.appendChild(b);
     });
@@ -393,7 +407,7 @@ function ergebnisZeigen(j) {
   $('w-wechsel-feld').hidden = !wechsel; $('w-wechsel').textContent = wechsel ? String(wechsel) : '–';
   $('w-farben').hidden = !(j.farben && j.farben.length > 1);
   if (j.farben && j.farben.length > 1) {
-    const g = (j.filamente || []).map((f) => `Fach ${(j.farben[f.index] || {}).fach + 1}: ${Math.round(Number(f.gramm) || 0)} g`).join(' · ');
+    const g = (j.filamente || []).map((f) => `${fachName((j.farben[f.index] || {}).fach)}: ${Math.round(Number(f.gramm) || 0)} g`).join(' · ');
     $('w-farben').textContent = `${j.farben.length} Farben${g ? ' · ' + g : ''}. Die Gramm enthalten das beim Farbwechsel ausgespülte Filament.`;
   }
   $('herunterladen').href = `/api/jobs/${j.job}/datei`;
@@ -431,6 +445,9 @@ function druckDialog(j) {
   $('druckdialog').hidden = false; $('dd-bett').checked = false; $('dd-status').textContent = '';
   ['dd-nivellieren', 'dd-vibration', 'dd-fluss'].forEach((id) => { $(id).checked = false; }); kalibText(); $('k-kalib').open = false;
   $('dd-job').textContent = `${j.modell} · ${j.werte.druckzeit || ''} · ${j.werte.filament_g ? j.werte.filament_g + ' g' : ''}`;
+  $('dd-drucker-zeile').hidden = druckerListe.length < 2;
+  const sel = $('dd-drucker'); sel.textContent = '';
+  druckerListe.forEach((d) => sel.add(new Option(d.name, d.id, false, d.id === druckerId)));
   const ziel = $('dd-ace'); ziel.textContent = '';
   if (aceFaecher.length && (j.filamente || []).length) {
     const h = document.createElement('h3'); h.textContent = 'ACE-Fächer'; ziel.appendChild(h);
@@ -440,7 +457,7 @@ function druckDialog(j) {
       const l = document.createElement('label'); l.textContent = `Filament ${f.index + 1} (${f.typ})`;
       const s = document.createElement('select'); s.dataset.index = f.index; s.className = 'ace-wahl';
       s.add(new Option('ohne ACE', ''));
-      aceFaecher.forEach((a) => s.add(new Option(`Fach ${a.index + 1}: ${a.typ || '?'} ${a.farbe || ''}`, a.index)));
+      aceFaecher.forEach((a) => s.add(new Option(`${fachName(a.index)}: ${a.typ || '?'} ${a.farbe || ''}`, a.index)));
       const passend = aceFaecher.find((a) => (a.typ || '').toUpperCase() === (f.typ || '').toUpperCase());
       const einzeln = (j.filamente || []).length === 1;
       const geplant = j.farben && j.farben[f.index] ? j.farben[f.index].fach : null;
@@ -470,6 +487,8 @@ function kalibText() {
 KALIB.forEach(([id]) => $(id).addEventListener('change', kalibText));
 function ddPruefen() { $('dd-start').disabled = !(druckerDa && $('dd-bett').checked && aktJob); }
 $('dd-bett').onchange = ddPruefen;
+// Anderer Drucker im Druckdialog: gilt auch fuer die Druckerkarte; Faecher und Bett-Bestaetigung neu
+$('dd-drucker').onchange = async () => { await druckerWechseln($('dd-drucker').value); if (aktJob) druckDialog(aktJob); $('dd-drucker').focus(); };
 $('druck-oeffnen').onclick = () => druckDialog(aktJob);
 $('dd-abbruch').onclick = () => { $('druckdialog').hidden = true; };
 $('dd-start').onclick = async () => {
@@ -479,11 +498,11 @@ $('dd-start').onclick = async () => {
   aceFaecher.forEach((a) => { aceFarbe[a.index] = a.farbe; });
   $('dd-start').disabled = true; $('dd-status').textContent = 'Wird hochgeladen und gestartet …';
   try {
-    await api('/api/drucker/bett-frei', { method: 'POST' });
-    const r = await api(`/api/jobs/${aktJob.job}/drucken`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ace, ace_farbe: aceFarbe, kalibrierung: { nivellieren: $('dd-nivellieren').checked, vibration: $('dd-vibration').checked, fluss: $('dd-fluss').checked } }) });
+    await api(dq('/api/drucker/bett-frei'), { method: 'POST' });
+    const r = await api(`/api/jobs/${aktJob.job}/drucken`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ drucker: druckerId, ace, ace_farbe: aceFarbe, kalibrierung: { nivellieren: $('dd-nivellieren').checked, vibration: $('dd-vibration').checked, fluss: $('dd-fluss').checked } }) });
     const t = r && r.trocknung;
     const tText = !t ? '' : t.ok ? (t.status === 'laeuft bereits' ? ' ACE-Trocknung lief schon und läuft weiter.' : ` ACE trocknet mit ${t.temp} °C für ${t.minuten / 60} h.`) : ` ACE-Trocknung nicht eingeschaltet: ${t.fehler}`;
-    $('dd-status').textContent = 'Druck gestartet.' + tText; verlaufLaden(); druckerAbfragen();
+    $('dd-status').textContent = (druckerListe.length > 1 ? `Druck auf ${druckerName()} gestartet.` : 'Druck gestartet.') + tText; verlaufLaden(); druckerAbfragen();
   } catch (e) { $('dd-status').textContent = `Fehler: ${e.message}`; ddPruefen(); }
 };
 
@@ -494,13 +513,16 @@ function verbrauchZeile(b) {
   const zeit = (b.zeit || '').replace(/^(\d{4})-(\d\d)-(\d\d) /, (_, y, m, d) => `${Number(d)}.${Number(m)}. `);
   const t = document.createElement('span');
   const faecher = Object.entries(b.gramm_je_fach || {});
-  t.textContent = `Gedruckt ${zeit} · ${Math.round(b.gramm || 0)} g`;
+  t.textContent = `Gedruckt ${zeit} · ${Math.round(b.gramm || 0)} g${druckerListe.length > 1 && b.drucker ? ' · ' + b.drucker : ''}`;
   z.appendChild(t);
-  if (b.offen) {
+  if (b.offen && b.drucker_id && b.drucker_id !== druckerId) {
+    // Faecher gehoeren zu einem anderen Drucker: dort zuordnen
+    const h = document.createElement('span'); h.className = 'warn-text'; h.textContent = ` · Fach unklar – zuordnen unter ${b.drucker || 'dem anderen Drucker'}`; z.appendChild(h);
+  } else if (b.offen) {
     const h = document.createElement('span'); h.className = 'warn-text'; h.textContent = ' · Fach unklar'; z.appendChild(h);
     const k = document.createElement('div'); k.className = 'knoepfe zuordnen'; k.setAttribute('role', 'group'); k.setAttribute('aria-label', zeit ? `Verbrauch vom ${zeit.trim()} zuordnen` : 'Verbrauch ohne Datum zuordnen');
     spulen.filter((sp) => sp.belegt).forEach((sp) => {
-      const x = document.createElement('button'); x.type = 'button'; x.textContent = `Fach ${sp.fach + 1}`; x.dataset.rolle = `fach-${sp.fach}`;
+      const x = document.createElement('button'); x.type = 'button'; x.textContent = fachName(sp.fach); x.dataset.rolle = `fach-${sp.fach}`;
       x.append(' ', farbfleck(sp.farbe));
       x.onclick = () => buchungZuordnen(b.id, sp.fach, zeit.trim());
       k.appendChild(x);
@@ -515,7 +537,7 @@ function verbrauchZeile(b) {
     faecher.forEach(([f, g]) => {
       const c = document.createElement('span'); c.className = 'chip';
       const aus = document.createElement('span'); aus.className = 'sr-only'; aus.textContent = 'aus ';
-      c.append(aus, `Fach ${Number(f) + 1}${faecher.length > 1 ? ' · ' + Math.round(g) + ' g' : ''}`);
+      c.append(aus, `${fachName(f)}${faecher.length > 1 ? ' · ' + Math.round(g) + ' g' : ''}`);
       z.appendChild(c);
     });
   }
@@ -620,9 +642,12 @@ async function druckerAbfragen() {
   if (abfrageLaeuft) return;
   abfrageLaeuft = true;
   let z;
-  try { z = await api('/api/drucker/status', { signal: AbortSignal.timeout(5000) }); fehlversuche = 0; }
+  if (druckerListe.length > 1) alleAbfragen();
+  const fuer = druckerId;
+  try { z = await api(dq('/api/drucker/status'), { signal: AbortSignal.timeout(5000) }); fehlversuche = 0; }
   catch { if (++fehlversuche >= 3) veraltet(true); return; }
   finally { abfrageLaeuft = false; }
+  if (fuer !== druckerId) return;   // inzwischen anderer Drucker gewaehlt
   if (!z.angebunden) { $('d-status').hidden = false; $('d-status').textContent = 'Drucker noch nicht angebunden.'; druckerDa = false; return; }
   druckerDa = !!z.verbunden;
   const info = z.info || {};
@@ -662,18 +687,24 @@ async function druckerAbfragen() {
     const f = Number(info.fan_speed_pct), fa = Number(info.aux_fan_speed_pct);
     $('k-luefter').hidden = isNaN(f);
     if (!isNaN(f)) kachel('k-luefter', `${f} %`, isNaN(fa) ? '' : `Zusatz ${fa} %`, f, false);
-    const box = ((z.ace || {}).multi_color_box || [])[0];
-    $('k-ace').hidden = !box;
-    if (box) {
-      const tr = box.drying_status || {};
-      kachel('k-ace', [box.temp != null ? `${box.temp} °C` : '', box.humidity != null ? `${box.humidity} %` : ''].filter(Boolean).join(' · ') || '–', tr.status === 1 && tr.remain_time > 0 ? `trocknet, noch ${zeitText(tr.remain_time * 60)}` : 'Temperatur · Luftfeuchte', 0, false);
+    const einheiten = (z.ace_flach || {}).einheiten || [];
+    $('k-ace').hidden = !einheiten.length;
+    if (einheiten.length) {
+      // je Einheit Temperatur und Luftfeuchte; bei mehreren mit Nummer davor (1.12.0)
+      const klima = (e) => [e.temp != null ? `${e.temp} °C` : '', e.humidity != null ? `${e.humidity} %` : ''].filter(Boolean).join(' · ') || '–';
+      const wert = einheiten.length > 1 ? einheiten.map((e) => `${e.id + 1}: ${klima(e)}`).join(' | ') : klima(einheiten[0]);
+      const trocknend = einheiten.filter((e) => (e.drying_status || {}).status === 1 && e.drying_status.remain_time > 0);
+      const soll = trocknend.length ? (einheiten.length > 1 ? `trocknet: ACE ${trocknend.map((e) => e.id + 1).join(', ')}` : `trocknet, noch ${zeitText(trocknend[0].drying_status.remain_time * 60)}`) : 'Temperatur · Luftfeuchte';
+      setzen('k-ace-name', einheiten.length > 1 ? `ACE × ${einheiten.length}` : 'ACE');
+      kachel('k-ace', wert, soll, 0, false);
     }
   }
   knoepfeZeigen(aktiv, roh);
-  const box0 = ((z.ace || {}).multi_color_box || [])[0] || {};
-  aktivesFach = aktiv && Number.isInteger(box0.loaded_slot) && box0.loaded_slot >= 0 ? box0.loaded_slot : null;
-  const slots = ((z.ace || {}).multi_color_box?.[0]?.slots) || (z.ace || {}).slots || [];
-  aceFaecher = slots.map((s, i) => ({ index: s.index ?? i, typ: s.type || s.material_type || '', farbe: Array.isArray(s.color) ? '#' + s.color.slice(0, 3).map((c) => Number(c).toString(16).padStart(2, '0')).join('') : (s.color || '') }));
+  const af = z.ace_flach || {};
+  aceEinheiten = Math.max(1, (af.einheiten || []).length);
+  aktivesFach = aktiv && Number.isInteger(af.geladen) ? af.geladen : null;
+  const slots = af.faecher || [];
+  aceFaecher = slots.map((s, i) => ({ index: s.index ?? i, einheit: s.einheit ?? 0, typ: s.type || s.material_type || '', farbe: Array.isArray(s.color) ? '#' + s.color.slice(0, 3).map((c) => Number(c).toString(16).padStart(2, '0')).join('') : (s.color || '') }));
   ddPruefen();
   if (Date.now() - spulenZeit > 10000) { spulenZeit = Date.now(); spulenLaden(); } else spulenKurz();
 }
@@ -701,7 +732,7 @@ function spulenKurz() {
   spulen.forEach((sp) => {
     const li = document.createElement('li'); if (sp.fach === aktivesFach) li.className = 'aktiv';
     const n = document.createElement('span'); n.className = 'sk-name';
-    n.textContent = `Fach ${sp.fach + 1}`;
+    n.textContent = fachName(sp.fach);
     const w = document.createElement('span'); w.className = 'sk-wert';
     w.textContent = !sp.belegt ? 'leer' : sp.rest_prozent !== undefined ? `${sp.rest_prozent} %${sp.rest_prozent < 15 ? ' · knapp' : ''}` : sp.material;
     if (sp.belegt) { const sr = document.createElement('span'); sr.className = 'sr-only'; sr.textContent = `, ${sp.material}`; n.appendChild(sr); }
@@ -728,16 +759,18 @@ function buchungenZeigen(d) {
 }
 async function buchungZuordnen(id, fach, zeit) {
   try {
-    await api('/api/spulen/buchung', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, fach }) });
+    await api(dq('/api/spulen/buchung'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, fach }) });
     const li = document.querySelector(`#verlauf .verbrauch[data-buchung="${CSS.escape(id)}"]`)?.closest('li');
     verlaufFokus = { li: li?.dataset.id, buchung: id };
-    $('verlauf-status').textContent = `Verbrauch${zeit ? ' vom ' + zeit : ''} ${fach === null ? 'als nicht aus dem ACE markiert' : 'Fach ' + (fach + 1) + ' zugeordnet'}.`;
+    $('verlauf-status').textContent = `Verbrauch${zeit ? ' vom ' + zeit : ''} ${fach === null ? 'als nicht aus dem ACE markiert' : fachName(fach) + ' zugeordnet'}.`;
     spulenLaden();
   } catch (e) { alert(e.message); }
 }
 async function spulenLaden() {
   let d;
-  try { d = await api('/api/spulen'); } catch { return; }
+  const fuer = druckerId;
+  try { d = await api(dq('/api/spulen')); } catch { return; }
+  if (fuer !== druckerId) return;
   spulen = d.faecher || [];
   const sKey = JSON.stringify([d.faecher, d.buchungen]);
   if (sKey === spulenLaden.key) { spulenKurz(); return; }
@@ -747,28 +780,28 @@ async function spulenLaden() {
   spulen.forEach((sp) => {
     const li = document.createElement('li');
     const kopf = document.createElement('div'); kopf.innerHTML = '<strong></strong> <span class="leise"></span>';
-    kopf.querySelector('strong').textContent = `Fach ${sp.fach + 1} · ${sp.belegt ? sp.material : 'leer'}`;
+    kopf.querySelector('strong').textContent = `${fachName(sp.fach)} · ${sp.belegt ? sp.material : 'leer'}`;
     kopf.querySelector('span').textContent = sp.sku ? `(${sp.sku})` : '';
     li.append(farbfleck(sp.belegt ? sp.farbe : '#00000000'), kopf);
     if (sp.belegt && sp.rest_g !== undefined) {
       const info = document.createElement('div');
       const b = document.createElement('div'); b.className = 'balken' + (sp.rest_prozent < 15 ? ' knapp' : '');
       const fuell = document.createElement('div'); fuell.style.width = `${Math.max(0, Math.min(100, sp.rest_prozent))}%`; b.appendChild(fuell);
-      b.setAttribute('role', 'meter'); b.setAttribute('aria-valuemin', '0'); b.setAttribute('aria-valuemax', '100'); b.setAttribute('aria-valuenow', String(sp.rest_prozent)); b.setAttribute('aria-label', `Rest Fach ${sp.fach + 1}`);
+      b.setAttribute('role', 'meter'); b.setAttribute('aria-valuemin', '0'); b.setAttribute('aria-valuemax', '100'); b.setAttribute('aria-valuenow', String(sp.rest_prozent)); b.setAttribute('aria-label', `Rest ${fachName(sp.fach)}`);
       const t = document.createElement('span');
       t.textContent = `Rest ${Math.round(sp.rest_g)} g von ${Math.round(sp.gewicht_g)} g (${sp.rest_prozent} %) · verbraucht ${Math.round(sp.verbraucht_g)} g${sp.seit ? ' seit ' + sp.seit : ''}`;
       info.append(b, t); li.appendChild(info);
       const k = document.createElement('div'); k.className = 'knoepfe';
       const g = document.createElement('button'); g.type = 'button'; g.textContent = 'Spulengewicht';
       g.onclick = async () => {
-        const v = prompt(`Startgewicht der Spule in Fach ${sp.fach + 1} (Gramm Filament, ohne Spulenkörper)`, String(Math.round(sp.gewicht_g)));
+        const v = prompt(`Startgewicht der Spule in ${fachName(sp.fach)} (Gramm Filament, ohne Spulenkörper)`, String(Math.round(sp.gewicht_g)));
         if (!v) return;
-        try { await api(`/api/spulen/${sp.fach}/gewicht`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gramm: Number(v) }) }); spulenLaden(); } catch (e) { alert(e.message); }
+        try { await api(dq(`/api/spulen/${sp.fach}/gewicht`), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gramm: Number(v) }) }); spulenLaden(); } catch (e) { alert(e.message); }
       };
       const n = document.createElement('button'); n.type = 'button'; n.textContent = 'Neue Spule';
       n.onclick = async () => {
-        if (!confirm(`Fach ${sp.fach + 1}: Neue, volle Spule eingelegt? Der Verbrauch wird auf 0 gesetzt.`)) return;
-        try { await api(`/api/spulen/${sp.fach}/neu`, { method: 'POST' }); spulenLaden(); } catch (e) { alert(e.message); }
+        if (!confirm(`${fachName(sp.fach)}: Neue, volle Spule eingelegt? Der Verbrauch wird auf 0 gesetzt.`)) return;
+        try { await api(dq(`/api/spulen/${sp.fach}/neu`), { method: 'POST' }); spulenLaden(); } catch (e) { alert(e.message); }
       };
       k.append(g, n); li.appendChild(k);
     }
@@ -786,9 +819,9 @@ async function spulenLaden() {
   belegt.forEach((sp) => {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'wahl fach'; b.setAttribute('role', 'radio');
     b.dataset.fach = sp.fach; b.setAttribute('aria-checked', sp.fach === gewaehltesFach ? 'true' : 'false');
-    const t = document.createElement('span'); t.textContent = `${sp.fach + 1} · ${sp.material}${sp.rest_g !== undefined ? ' · ' + Math.round(sp.rest_g) + ' g' : ''}`;
+    const t = document.createElement('span'); t.textContent = `${fachKurz(sp.fach)} · ${sp.material}${sp.rest_g !== undefined ? ' · ' + Math.round(sp.rest_g) + ' g' : ''}`;
     b.append(farbfleck(sp.farbe), t);
-    b.setAttribute('aria-label', `Fach ${sp.fach + 1}, ${sp.material}, Farbe ${sp.farbe}`);
+    b.setAttribute('aria-label', `${fachName(sp.fach)}, ${sp.material}, Farbe ${sp.farbe}`);
     b.onclick = () => fachWaehlen(sp.fach);
     fw.appendChild(b);
   });
@@ -810,7 +843,7 @@ document.addEventListener('keydown', (e) => {
 for (const [id, aktion, frage] of [['d-pause', 'pause'], ['d-weiter', 'resume'], ['d-stopp', 'stop', 'Druck wirklich abbrechen?']]) {
   $(id).onclick = async () => {
     if (frage && !confirm(frage)) return;
-    try { await api(`/api/drucker/befehl/${aktion}`, { method: 'POST' }); druckerAbfragen(); } catch (e) { alert(e.message); }
+    try { await api(dq(`/api/drucker/befehl/${aktion}`), { method: 'POST' }); druckerAbfragen(); } catch (e) { alert(e.message); }
   };
 }
 let spieler = null;
@@ -819,10 +852,63 @@ $('k-kamera').addEventListener('toggle', () => {
   if (!$('k-kamera').open) { if (spieler) { spieler.destroy(); spieler = null; } v.hidden = true; return; }
   if (!druckerDa) { $('kamera-text').textContent = 'Drucker ist nicht verbunden.'; return; }
   if (!window.mpegts || !mpegts.isSupported()) { $('kamera-text').textContent = 'Dieser Browser kann den Kamerastrom nicht abspielen (unter iOS fehlt die nötige Schnittstelle).'; return; }
-  spieler = mpegts.createPlayer({ type: 'flv', isLive: true, url: `${location.origin}/api/drucker/kamera` }, { enableStashBuffer: false });
+  spieler = mpegts.createPlayer({ type: 'flv', isLive: true, url: `${location.origin}${dq('/api/drucker/kamera')}` }, { enableStashBuffer: false });
   spieler.attachMediaElement(v); spieler.load(); v.hidden = false; $('kamera-text').textContent = '';
   spieler.play().catch(() => {});
 });
+
+// --- Drucker-Umschalter (1.12.0): bis 3 Drucker Knoepfe, ab 4 ein Auswahlfeld ---
+const ZUSTAND_KURZ = { printing: 'druckt', busy: 'druckt', preheating: 'heizt', paused: 'pausiert', pause: 'pausiert', free: 'frei', idle: 'frei', ready: 'frei', finished: 'fertig', complete: 'fertig' };
+let alleStand = {};
+function wahlZeichnen() {
+  const nav = $('drucker-wahl');
+  setzen('geraet', druckerListe.length === 1 ? druckerListe[0].name : (druckerListe.length ? '' : 'Kein Drucker'));
+  nav.hidden = druckerListe.length < 2;
+  if (nav.hidden) { nav.textContent = ''; nav.dataset.key = ''; return; }
+  const key = JSON.stringify([druckerId, druckerListe, alleStand]);
+  if (nav.dataset.key === key) return;
+  const fokus = nav.contains(document.activeElement);
+  nav.dataset.key = key; nav.textContent = '';
+  const text = (d) => { const s = alleStand[d.id]; if (!s) return ''; if (!s.verbunden) return 'getrennt'; const k = ZUSTAND_KURZ[s.zustand] || s.zustand || ''; return k === 'druckt' && s.fortschritt != null ? `${k} ${Math.round(s.fortschritt)} %` : k; };
+  const klasse = (d) => { const s = alleStand[d.id]; return !s ? '' : !s.verbunden ? 'getrennt' : (ZUSTAND_KURZ[s.zustand] === 'druckt' || s.zustand === 'preheating') ? 'aktiv' : 'bereit'; };
+  if (druckerListe.length > 3) {
+    const l = document.createElement('label'); l.htmlFor = 'drucker-auswahl'; l.textContent = 'Drucker';
+    const s = document.createElement('select'); s.id = 'drucker-auswahl';
+    druckerListe.forEach((d) => s.add(new Option(`${d.name}${text(d) ? ' – ' + text(d) : ''}`, d.id, false, d.id === druckerId)));
+    s.onchange = () => druckerWechseln(s.value);
+    nav.append(l, s);
+    if (fokus) s.focus();
+    return;
+  }
+  druckerListe.forEach((d) => {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'drucker-knopf'; b.dataset.id = d.id;
+    b.setAttribute('aria-pressed', d.id === druckerId ? 'true' : 'false');
+    const p = document.createElement('span'); p.className = `punkt ${klasse(d)}`; p.setAttribute('aria-hidden', 'true');
+    const n = document.createElement('span'); n.textContent = d.name;
+    const z = document.createElement('span'); z.className = 'leise'; z.textContent = text(d);
+    b.append(p, n, z);
+    b.onclick = () => druckerWechseln(d.id);
+    nav.appendChild(b);
+    if (fokus && d.id === druckerId) b.focus();
+  });
+}
+async function alleAbfragen() {
+  try { const l = await api('/api/drucker/alle', { signal: AbortSignal.timeout(5000) }); alleStand = Object.fromEntries(l.map((x) => [x.id, x])); wahlZeichnen(); } catch { /* naechster Takt */ }
+}
+async function druckerWechseln(id) {
+  if (!druckerListe.some((d) => d.id === id) || id === druckerId) return;
+  druckerId = id;
+  try { localStorage.setItem('drucker', id); } catch { /* ohne Speicher */ }
+  // Anzeige des alten Druckers verwerfen, bis die neuen Werte da sind
+  aceFaecher = []; spulen = []; aktivesFach = null; druckerDa = false; letzterZustand = '';
+  ['spulen-kurz', 'farbwahl'].forEach((x) => { if ($(x)) $(x).dataset.key = ''; });
+  if ($('k-kamera').open) $('k-kamera').open = false;   // Strom des alten Druckers beenden
+  $('d-ansage').textContent = `${druckerName(id)} gewählt.`;
+  wahlZeichnen();
+  spulenZeit = 0;
+  await druckerAbfragen();
+  setTimeout(druckerAbfragen, 400);   // falls gerade noch eine Abfrage des alten Druckers lief
+}
 
 laden();
 
@@ -843,23 +929,70 @@ function auswahlListe(sel, liste, wert) {
   sel.textContent = '';
   liste.forEach((x) => { const o = document.createElement('option'); o.value = x.name; o.textContent = x.name.replace(/^Anycubic /, ''); o.selected = x.name === wert; sel.appendChild(o); });
 }
-const E_FELD = { drucker_ip: 'e-ip', takt_druck_s: 'e-takt-druck', takt_leer_s: 'e-takt-leer', keep_jobs: 'e-keep',
+// Druckerliste (1.12.0): Zeilen mit Name und IP; Feldnamen drucker-<n>-name/-ip vom Server
+function druckerZeile(d, n) {
+  const box = document.createElement('div'); box.className = 'drucker-zeile'; box.dataset.id = d.id || '';
+  box.setAttribute('role', 'group'); box.setAttribute('aria-labelledby', `e-d-${n}-titel`);
+  const h = document.createElement('h3'); h.id = `e-d-${n}-titel`; h.textContent = `Drucker ${n + 1}`;
+  const ln = document.createElement('label'); ln.htmlFor = `e-d-${n}-name`; ln.textContent = 'Name';
+  const iname = document.createElement('input'); iname.id = `e-d-${n}-name`; iname.maxLength = 40; iname.value = d.name || ''; iname.autocomplete = 'off';
+  const li = document.createElement('label'); li.htmlFor = `e-d-${n}-ip`; li.textContent = 'IP-Adresse';
+  const ip = document.createElement('input'); ip.id = `e-d-${n}-ip`; ip.inputMode = 'url'; ip.autocomplete = 'off'; ip.spellcheck = false; ip.placeholder = 'z. B. 192.168.1.50'; ip.value = d.ip || '';
+  ip.setAttribute('aria-describedby', `e-d-${n}-test-text`);
+  const zeile = document.createElement('div'); zeile.className = 'zeile-feld';
+  const test = document.createElement('button'); test.type = 'button'; test.textContent = 'Verbindung testen';
+  const weg = document.createElement('button'); weg.type = 'button'; weg.textContent = 'Entfernen'; weg.setAttribute('aria-label', `Drucker ${n + 1} entfernen`);
+  const tt = document.createElement('p'); tt.id = `e-d-${n}-test-text`; tt.className = 'hinweis'; tt.setAttribute('role', 'status');
+  test.onclick = async () => {
+    if (test.getAttribute('aria-disabled') === 'true') return;
+    test.setAttribute('aria-disabled', 'true'); tt.textContent = 'Wird getestet …';
+    try {
+      const r = await api('/api/einstellungen/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip: ip.value.trim() }) });
+      tt.textContent = `Antwort: ${r.modell || 'Modell ' + r.model_id}` + (r.unterstuetzt ? '' : ' · dieses Modell unterstützt die App nicht') + (r.lan_modus ? '' : ' · Drucker ist im Cloud-Modus, bitte LAN-Modus einschalten');
+      if (!iname.value.trim() && r.modell) iname.value = r.modell;
+    } catch (e) { tt.textContent = e.message; }
+    test.removeAttribute('aria-disabled');
+  };
+  weg.onclick = () => {
+    const daten = druckerAusFormular().filter((_, i) => i !== n);
+    druckerListeZeichnen(daten);
+    const ziel = $(`e-d-${Math.min(n, daten.length - 1)}-name`) || $('e-drucker-neu'); ziel.focus();
+    $('e-status').textContent = `Drucker ${n + 1} entfernt. Wirksam nach „Speichern“.`;
+  };
+  zeile.append(ip, test);
+  box.append(h, ln, iname, li, zeile, tt, weg);
+  return box;
+}
+function druckerListeZeichnen(liste) {
+  const ziel = $('e-drucker-liste'); ziel.textContent = '';
+  liste.forEach((d, n) => ziel.appendChild(druckerZeile(d, n)));
+  $('e-drucker-neu').hidden = liste.length >= 8;
+}
+function druckerAusFormular() {
+  return [...$('e-drucker-liste').querySelectorAll('.drucker-zeile')].map((box, n) => ({ id: box.dataset.id || null, name: $(`e-d-${n}-name`).value.trim(), ip: $(`e-d-${n}-ip`).value.trim() }));
+}
+$('e-drucker-neu').onclick = () => {
+  const daten = druckerAusFormular(); daten.push({ id: null, name: daten.length ? '' : 'Kobra S1', ip: '' });
+  druckerListeZeichnen(daten); $(`e-d-${daten.length - 1}-name`).focus();
+};
+const E_FELD = { takt_druck_s: 'e-takt-druck', takt_leer_s: 'e-takt-leer', keep_jobs: 'e-keep',
   standard_qualitaet: 'e-std-qual', standard_material: 'e-std-mat', qualitaeten_sichtbar: 'e-qual', materialien_sichtbar: 'e-mat' };
 function feldFehler(feld) {
   E.querySelectorAll('[aria-invalid]').forEach((x) => { x.removeAttribute('aria-invalid'); x.setAttribute('aria-describedby', (x.getAttribute('aria-describedby') || '').replace(/\s*e-status/, '').trim()); });
-  if (!feld || !E_FELD[feld]) return null;
-  const el = $(E_FELD[feld]);
+  const id = feld && (E_FELD[feld] || (/^drucker-\d+-(name|ip)$/.test(feld) ? 'e-' + feld.replace('drucker-', 'd-') : feld === 'drucker' ? 'e-drucker-neu' : null));
+  if (!id || !$(id)) return null;
+  const el = $(id);
   const d = el.closest('details'); if (d) d.open = true;
   el.setAttribute('aria-invalid', 'true');
   el.setAttribute('aria-describedby', `${el.getAttribute('aria-describedby') || ''} e-status`.trim());
   return el.matches('input, select') ? el : el.querySelector('input');
 }
 $('e-oeffnen').onclick = async () => {
-  $('e-status').textContent = ''; $('e-test-text').textContent = ''; feldFehler(null);
+  $('e-status').textContent = ''; feldFehler(null);
   let d;
   try { d = await api('/api/einstellungen'); } catch (e) { alert(`Einstellungen nicht abrufbar: ${e.message}`); return; }
   const w = d.werte;
-  $('e-ip').value = w.drucker_ip || ''; $('e-takt-druck').value = w.takt_druck_s; $('e-takt-leer').value = w.takt_leer_s; $('e-keep').value = w.keep_jobs;
+  druckerListeZeichnen(w.drucker || []); $('e-takt-druck').value = w.takt_druck_s; $('e-takt-leer').value = w.takt_leer_s; $('e-keep').value = w.keep_jobs;
   auswahlListe($('e-std-qual'), optionen.qualitaet, w.standard_qualitaet);
   auswahlListe($('e-std-mat'), optionen.material, w.standard_material);
   hakenListe($('e-qual'), optionen.qualitaet, w.qualitaeten_sichtbar, 'e-qual-wert');
@@ -868,22 +1001,12 @@ $('e-oeffnen').onclick = async () => {
 };
 $('e-zu').onclick = () => E.close();
 $('e-abbrechen').onclick = () => E.close();
-$('e-test').onclick = async () => {
-  const b = $('e-test');
-  if (b.getAttribute('aria-disabled') === 'true') return;
-  b.setAttribute('aria-disabled', 'true'); $('e-test-text').textContent = 'Wird getestet …';
-  try {
-    const r = await api('/api/einstellungen/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ drucker_ip: $('e-ip').value.trim() }) });
-    $('e-test-text').textContent = `Antwort: ${r.modell || 'Modell ' + r.model_id}` + (r.unterstuetzt ? '' : ' · dieses Modell unterstützt die App nicht') + (r.lan_modus ? '' : ' · Drucker ist im Cloud-Modus, bitte LAN-Modus einschalten');
-  } catch (e) { $('e-test-text').textContent = e.message; }
-  b.removeAttribute('aria-disabled');
-};
 $('e-form').onsubmit = async (ev) => {
   ev.preventDefault();
   // Bisherige Reihenfolge behalten, neu Angehakte hinten anfuegen
   const haken = (id, alt) => { const an = [...$(id).querySelectorAll('input:checked')].map((c) => c.value); return [...alt.filter((x) => an.includes(x)), ...an.filter((x) => !alt.includes(x))]; };
   const e0 = optionen.einstellungen || {};
-  const daten = { drucker_ip: $('e-ip').value.trim(), takt_druck_s: Number($('e-takt-druck').value), takt_leer_s: Number($('e-takt-leer').value),
+  const daten = { drucker: druckerAusFormular(), takt_druck_s: Number($('e-takt-druck').value), takt_leer_s: Number($('e-takt-leer').value),
     keep_jobs: Number($('e-keep').value), standard_qualitaet: $('e-std-qual').value, standard_material: $('e-std-mat').value,
     qualitaeten_sichtbar: haken('e-qual', e0.qualitaeten_sichtbar || []), materialien_sichtbar: haken('e-mat', e0.materialien_sichtbar || []) };
   const s = $('e-speichern');
@@ -892,6 +1015,9 @@ $('e-form').onsubmit = async (ev) => {
   try {
     const r = await api('/api/einstellungen', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(daten) });
     optionen.einstellungen = r.werte; profileZeigen(false);
+    druckerListe = (r.werte.drucker || []).map((d) => ({ id: d.id, name: d.name })); optionen.drucker = druckerListe.length > 0;
+    if (!druckerListe.some((d) => d.id === druckerId)) { druckerId = (druckerListe[0] || {}).id || ''; try { localStorage.setItem('drucker', druckerId); } catch { /* ohne Speicher */ } }
+    alleStand = {}; wahlZeichnen(); spulenZeit = 0;
     E.close(); $('e-oeffnen').focus(); $('verlauf-status').textContent = 'Einstellungen gespeichert.'; druckerAbfragen();
   } catch (e) {
     $('e-status').textContent = `Nicht gespeichert: ${e.message}`;

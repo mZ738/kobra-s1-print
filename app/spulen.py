@@ -243,7 +243,8 @@ class Spulen:
                 fach = str(s.get("index", i))
                 k = self.d["faecher"].get(fach)
                 sp = self.d["spulen"].get(k) if k else None
-                eintrag = {"fach": int(fach), "material": s.get("type") or s.get("material_type") or "", "farbe": _hex(s.get("color")),
+                eintrag = {"fach": int(fach), "einheit": s.get("einheit", 0),
+                           "material": s.get("type") or s.get("material_type") or "", "farbe": _hex(s.get("color")),
                            "sku": s.get("sku") or "", "belegt": bool(k)}
                 if sp:
                     rest = max(0.0, sp["gewicht_g"] - sp["verbraucht_g"])

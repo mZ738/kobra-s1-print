@@ -228,3 +228,17 @@ dialog#einstellungen[open] { animation: auftauchen .25s var(--weich) both; }
 .warn-text { color: var(--warn-text); font-weight: 600; }
 #k-zaehlung { margin-top: .5rem; }
 @media (prefers-reduced-motion: reduce) { dialog#einstellungen[open] { animation: none; } }
+/* 1.12.0: Drucker-Umschalter, Druckerliste in den Einstellungen */
+.drucker-wahl { max-width: 900px; margin: -.5rem auto 0; padding: 0 1rem 1rem; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.drucker-wahl select { font: inherit; min-height: 44px; padding: .4rem .6rem; border-radius: 10px; border: 1px solid var(--feld-rand); background: var(--karte); color: var(--text); }
+.drucker-knopf { gap: .5rem; }
+.drucker-knopf[aria-pressed="true"] { background: var(--gewaehlt); border-color: var(--akzent); font-weight: 600; }
+.drucker-knopf .punkt { width: .6rem; height: .6rem; border-radius: 50%; background: var(--leise); flex: none; }
+.drucker-knopf .punkt.aktiv { background: var(--akzent); }
+.drucker-knopf .punkt.bereit { background: var(--gut); }
+.drucker-knopf .punkt.getrennt { background: var(--rot); }
+.drucker-knopf .leise { font-weight: 400; font-size: .875rem; }
+.drucker-zeile { border: 1px solid var(--rand); border-radius: 10px; padding: .75rem; margin: 0 0 .75rem; display: grid; gap: .35rem; }
+.drucker-zeile h3 { margin: 0; font-size: .95rem; }
+.drucker-zeile > button { justify-self: start; }
+#dd-drucker-zeile select { font: inherit; min-height: 44px; }
