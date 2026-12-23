@@ -399,6 +399,7 @@ ablage.addEventListener('drop', (e) => {
 
 // --- Slicen ---
 function ergebnisZeigen(j) {
+  zurStartseite();   // "Ansehen" im Verlauf fuehrt zur Ansicht auf der Startseite
   aktJob = j;
   $('w-zeit').textContent = j.werte.druckzeit || '–';
   $('w-filament').textContent = j.werte.filament_g ? `${j.werte.filament_g} g` : '–';
@@ -445,6 +446,7 @@ function druckDialog(j) {
   $('druckdialog').hidden = false; $('dd-bett').checked = false; $('dd-status').textContent = '';
   ['dd-nivellieren', 'dd-vibration', 'dd-fluss'].forEach((id) => { $(id).checked = false; }); kalibText(); $('k-kalib').open = false;
   $('dd-job').textContent = `${j.modell} · ${j.werte.druckzeit || ''} · ${j.werte.filament_g ? j.werte.filament_g + ' g' : ''}`;
+  zurStartseite();   // "Nachdrucken" im Verlauf
   $('dd-drucker-zeile').hidden = druckerListe.length < 2;
   const sel = $('dd-drucker'); sel.textContent = '';
   druckerListe.forEach((d) => sel.add(new Option(d.name, d.id, false, d.id === druckerId)));
@@ -543,11 +545,34 @@ function verbrauchZeile(b) {
   }
   return z;
 }
+// --- Verlauf als eigene Seite (1.12.0): #verlauf, Zurueck oben links und per Browser/Handy ---
+let vonStart = false, startScroll = 0;
+function aufVerlauf() { return location.hash === '#verlauf'; }
+function seiteZeigen() {
+  const v = aufVerlauf();
+  if ($('seite-verlauf').hidden === !v) return;
+  if (v) startScroll = window.scrollY;
+  $('seite-start').hidden = v; $('seite-verlauf').hidden = !v;
+  wahlZeichnen();
+  document.title = v ? 'Verlauf – 3D-Druck' : '3D-Druck';
+  if (v) { window.scrollTo(0, 0); $('h-verlauf').focus({ preventScroll: true }); verlaufLaden().catch(() => {}); }
+  else { window.scrollTo(0, startScroll); $('v-oeffnen').focus({ preventScroll: true }); }
+}
+function zurStartseite() {
+  if (!aufVerlauf()) return;
+  history.replaceState(null, '', location.pathname + location.search); vonStart = false; seiteZeigen();
+}
+window.addEventListener('hashchange', seiteZeigen);
+$('v-oeffnen').onclick = () => { vonStart = true; location.hash = 'verlauf'; };
+$('v-zurueck').onclick = () => { if (vonStart) history.back(); else zurStartseite(); };
+
 let verlaufNr = 0, verlaufFokus = null;
 async function verlaufLaden() {
   const nr = ++verlaufNr;
   const liste = await api('/api/verlauf'); const ul = $('verlauf');
   if (nr !== verlaufNr) return;   // eine juengere Abfrage laeuft schon
+  const offenZahl = liste.reduce((s, e) => s + (e.buchungen || []).filter((b) => b.offen && !b.ignoriert).length, 0);
+  setzen('v-anzahl', `· ${liste.length} ${liste.length === 1 ? 'Eintrag' : 'Einträge'}${offenZahl ? ` · ${offenZahl} offen` : ''}`);
   const key = JSON.stringify([liste, spulen.map((s) => [s.fach, s.farbe, s.belegt])]);
   if (key === verlaufLaden.key) return;
   verlaufLaden.key = key;
@@ -746,6 +771,7 @@ function spulenKurz() {
   });
 }
 $('offen-zuordnen').onclick = async () => {
+  if (!aufVerlauf()) { vonStart = true; location.hash = 'verlauf'; seiteZeigen(); }
   let ziel = document.querySelector('#verlauf .zuordnen button');
   if (!ziel) { verlaufLaden.key = null; try { await verlaufLaden(); } catch { /* Meldung unten */ } ziel = document.querySelector('#verlauf .zuordnen button'); }
   if (!ziel) { $('verlauf-status').textContent = 'Kein offener Druck gefunden. Der Verlauf konnte nicht geladen werden oder ist schon zugeordnet.'; return; }
@@ -863,7 +889,7 @@ let alleStand = {};
 function wahlZeichnen() {
   const nav = $('drucker-wahl');
   setzen('geraet', druckerListe.length === 1 ? druckerListe[0].name : (druckerListe.length ? '' : 'Kein Drucker'));
-  nav.hidden = druckerListe.length < 2;
+  nav.hidden = druckerListe.length < 2 || aufVerlauf();
   if (nav.hidden) { nav.textContent = ''; nav.dataset.key = ''; return; }
   const key = JSON.stringify([druckerId, druckerListe, alleStand]);
   if (nav.dataset.key === key) return;
@@ -910,7 +936,7 @@ async function druckerWechseln(id) {
   setTimeout(druckerAbfragen, 400);   // falls gerade noch eine Abfrage des alten Druckers lief
 }
 
-laden();
+laden().then(seiteZeigen);   // Aufruf mit #verlauf (Lesezeichen, Neuladen)
 
 // --- Einstellungen (1.11.0) ---
 const E = $('einstellungen');
