@@ -15,6 +15,7 @@ import math
 import os
 import re
 import secrets
+import threading
 import shutil
 import time
 import urllib.parse
@@ -193,15 +194,18 @@ def _einst_pruefen(roh) -> dict:
 
 
 # --- Drucker und Spulenbestand je Drucker (1.12.0) ---
-DRUCKER: dict[str, Drucker] = {}   # Reihenfolge wie in den Einstellungen
+DRUCKER: dict[str, Drucker] = {}   # Reihenfolge wie in den Einstellungen; wird nur als Ganzes ersetzt, nie veraendert
 SPULEN: dict[str, Spulen] = {}
+_EINST_SPERRE = threading.Lock()   # ein Anwenden der Einstellungen zur Zeit
+_SPULEN_SPERRE = threading.Lock()
 
 
 def _spulen_fuer(did: str) -> Spulen:
     """Der erste Drucker (d1, Stand bis 1.11.x) behaelt spulen.json, jeder weitere bekommt eine eigene Datei."""
-    if did not in SPULEN:
-        SPULEN[did] = Spulen(DATA_DIR / ("spulen.json" if did == "d1" else f"spulen-{did}.json"))
-    return SPULEN[did]
+    with _SPULEN_SPERRE:
+        if did not in SPULEN:
+            SPULEN[did] = Spulen(DATA_DIR / ("spulen.json" if did == "d1" else f"spulen-{did}.json"))
+        return SPULEN[did]
 
 
 def _bericht_fuer(did: str):
@@ -217,25 +221,30 @@ def _bericht_fuer(did: str):
 
 
 def _einst_anwenden(e: dict):
-    """Druckerliste und Takt zur Laufzeit uebernehmen, ohne Neustart der App (blockiert kurz, im Threadpool aufrufen)."""
-    soll = {d["id"]: d for d in e["drucker"]}
-    for did in [x for x in DRUCKER if x not in soll]:
-        DRUCKER.pop(did).beenden()
-    for did, d in soll.items():
-        obj = DRUCKER.get(did)
-        if not obj:
-            obj = Drucker(d["ip"], d["name"])
-            obj.bei_bericht = _bericht_fuer(did)
-            _spulen_fuer(did)
-            DRUCKER[did] = obj
-        obj.name = d["name"]
-        obj.takt_setzen(e["takt_druck_s"], e["takt_leer_s"])
-        if obj.ip != d["ip"]:
-            obj.ip_setzen(d["ip"])
-        obj.start()
-    neu = {did: DRUCKER[did] for did in soll}
-    DRUCKER.clear()
-    DRUCKER.update(neu)
+    """Druckerliste und Takt zur Laufzeit uebernehmen, ohne Neustart der App (blockiert kurz, im Threadpool aufrufen).
+
+    Das neue Verzeichnis wird vollstaendig aufgebaut und dann in einem Schritt getauscht; Leser im Event-Loop sehen
+    so immer eine vollstaendige Liste. Die Sperre verhindert doppelte Drucker-Objekte bei gleichzeitigem Speichern."""
+    global DRUCKER
+    with _EINST_SPERRE:
+        alt = DRUCKER
+        neu = {}
+        for did, d in ((x["id"], x) for x in e["drucker"]):
+            obj = alt.get(did)
+            if not obj:
+                obj = Drucker(d["ip"], d["name"])
+                obj.bei_bericht = _bericht_fuer(did)
+                _spulen_fuer(did)
+            obj.name = d["name"]
+            obj.takt_setzen(e["takt_druck_s"], e["takt_leer_s"])
+            if obj.ip != d["ip"]:
+                obj.ip_setzen(d["ip"])
+            obj.start()
+            neu[did] = obj
+        DRUCKER = neu
+        for did, obj in alt.items():
+            if did not in neu:
+                obj.beenden()
 
 
 def _wahl(request: Request, did: str | None = None):
@@ -837,7 +846,7 @@ async def status(request: Request):
 async def alle_drucker(request: Request):
     """Kurzer Zustand aller Drucker fuer die Uebersichtskarten (1.12.0)."""
     aus = []
-    for did, d in DRUCKER.items():
+    for did, d in list(DRUCKER.items()):
         z = d.zustand()
         i = z.get("info") or {}
         p = i.get("project") or {}

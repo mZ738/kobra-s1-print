@@ -84,7 +84,7 @@ video#kamera { width: 100%; border-radius: 10px; background: #000; margin-top: .
 .mf-zeile .knoepfe { margin: 0; }
 .wahl.klein { padding: .35rem .7rem; gap: .4rem; }
 /* Erweiterung 2026-12-23: Live-Werte, Aufklappen, Animation (1.10.1)
-   Dauer nach NN/g 100–500 ms; prefers-reduced-motion schaltet am Dateiende alles ab.
+   Dauer nach NN/g 100–500 ms; prefers-reduced-motion schaltet weiter unten alles ab.
    Kontraste nachgerechnet : --leise hell 6,99:1 auf --hg. */
 :root { --gut: #16a34a; --warn: #d97706; --warn-text: #b45309; --rot: #dc2626; --schatten: 0 1px 2px rgb(0 0 0 / .06), 0 4px 14px rgb(0 0 0 / .05);
         --weich: cubic-bezier(.2, .8, .2, 1); }
@@ -243,10 +243,11 @@ dialog#einstellungen[open] { animation: auftauchen .25s var(--weich) both; }
 .zurueck { gap: .35rem; padding: .5rem .9rem; }
 
 /* Uebersicht (1.12.0): Karten je Drucker mit gezeichnetem Bild. Animationen schaltet prefers-reduced-motion oben ab. */
-.uebersicht { max-width: 900px; margin: -.5rem auto 1rem; padding: 0 1rem; display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: .75rem; }
+.uebersicht { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: .75rem; }
 .d-karte { display: grid; grid-template-columns: auto 1fr auto; gap: .35rem .75rem; align-items: center; text-align: left; padding: .75rem; border-radius: 12px; background: var(--karte); }
-.d-karte.gewaehlt { border-color: var(--akzent); box-shadow: inset 0 0 0 1px var(--akzent); }
-.d-bild svg { display: block; height: 124px; width: auto; }
+.d-karte.gewaehlt { border-color: var(--akzent); outline: 2px solid var(--akzent); outline-offset: -2px; }
+.d-karte.gewaehlt:focus-visible { outline-width: 3px; outline-offset: 2px; }
+.d-bild svg { display: block; width: 104px; height: auto; }
 .d-text { display: grid; gap: .2rem; min-width: 0; justify-items: start; }
 .d-name { font-size: 1.05rem; }
 .d-info { font-size: .875rem; }
@@ -256,36 +257,44 @@ dialog#einstellungen[open] { animation: auftauchen .25s var(--weich) both; }
 .d-balken[hidden] { display: none; }
 .d-balken > span { display: block; height: 100%; background: var(--akzent); transition: width .6s ease; }
 footer a { color: var(--akzent); }
-.dbild { --d-rahmen: #374151; --d-sockel: #1f2937; --d-glas: #e0ecff; --d-metall: #9ca3af; --d-kopf: #f3f4f6; }
-@media (prefers-color-scheme: dark) { .dbild { --d-rahmen: #4b5563; --d-sockel: #374151; --d-glas: #0f172a; --d-kopf: #d1d5db; } }
-.dbild .rahmen { fill: var(--d-rahmen); }
-.dbild .glas { fill: var(--d-glas); }
-.dbild .sockel { fill: var(--d-sockel); }
-.dbild .schirm { fill: var(--d-metall); }
-.dbild.druckt .schirm, .dbild.heizt .schirm { fill: var(--akzent); }
-.dbild.bereit .schirm, .dbild.fertig .schirm { fill: var(--gut); }
-.dbild.pause .schirm { fill: var(--warn); }
-.dbild .bett, .dbild .schiene, .dbild .duese { fill: var(--d-metall); }
-.dbild .kopfkoerper { fill: var(--d-kopf); stroke: var(--d-rahmen); stroke-width: .8; }
+.dbild { --d-silber: #c4c8ce; --d-silber-kante: #8b9199; --d-tuer: #121418; --d-ace: #3b4148; --d-haube: #5b636c; --d-fenster: #0c0e11; --d-metall: #a7adb5; }
+@media (prefers-color-scheme: dark) { .dbild { --d-silber: #9ba1a9; --d-silber-kante: #cfd3d8; --d-tuer: #07080a; --d-ace: #4a5159; --d-haube: #6b737c; } }
+.dbild .gehaeuse { fill: var(--d-silber); stroke: var(--d-silber-kante); stroke-width: 1; }
+.dbild .tuer { fill: var(--d-tuer); }
+.dbild .glas { fill: #8fb0d0; opacity: .08; stroke: #2b3036; stroke-width: 2; }
+.dbild .silber { fill: #e5e7eb; stroke: var(--d-silber-kante); stroke-width: .6; }
+.dbild .schiene { fill: var(--d-metall); }
+.dbild .kopfkoerper { fill: #d9dce0; stroke: #8b9199; stroke-width: .6; }
+.dbild .linse { fill: #2b3036; }
+.dbild .kopfrot { fill: #e0533d; }
+.dbild .duese { fill: var(--d-metall); }
+.dbild .bett { fill: #2e3338; stroke: #4b5259; stroke-width: .6; }
 .dbild.druckt .duese { fill: #ef4444; }
 .dbild.heizt .duese, .dbild.heizt .bett { fill: #f59e0b; animation: d-gluehen 1.2s ease-in-out infinite alternate; }
 @keyframes d-gluehen { to { fill: #ef4444; } }
+.dbild .schirm-rand { fill: #d9dce0; stroke: var(--d-silber-kante); stroke-width: .6; }
+.dbild .schirm { fill: #111827; }
+.dbild .schirm-status { fill: var(--d-metall); }
+.dbild.druckt .schirm-status, .dbild.heizt .schirm-status { fill: var(--akzent); }
+.dbild.bereit .schirm-status, .dbild.fertig .schirm-status { fill: var(--gut); }
+.dbild.pause .schirm-status { fill: var(--warn); }
+.dbild .ace-koerper { fill: var(--d-ace); stroke: #262b30; stroke-width: .8; }
+.dbild .haube { fill: var(--d-haube); opacity: .75; stroke: #262b30; stroke-width: .8; }
+.dbild .fenster { fill: var(--d-fenster); }
+.dbild .spule .koerper { stroke: #000; stroke-opacity: .35; stroke-width: .8; }
+.dbild .spule.leer .koerper { stroke: var(--d-metall); stroke-opacity: 1; stroke-dasharray: 2 2; }
+.dbild .wicklung rect { fill: #000; opacity: .22; }
+.dbild .riegel { fill: #e8742c; }
+.dbild.druckt .spule.aktiv .riegel { fill: #fbbf24; }
+.dbild.druckt .spule.aktiv .wicklung { animation: d-wickeln .9s linear infinite; }
+@keyframes d-wickeln { to { transform: translateY(6px); } }
 .dbild .teil { transform-box: fill-box; transform-origin: 50% 100%; transition: transform .8s ease; }
-.dbild .achse { transition: transform .8s ease; }
+.dbild .tisch { transition: transform .8s ease; }
 .dbild.druckt .kopf { animation: d-fahrt 1.6s ease-in-out infinite alternate; }
-@keyframes d-fahrt { to { transform: translateX(56px); } }
-.dbild .spule { transform-box: fill-box; transform-origin: center; }
-.dbild .spule circle:first-child { stroke: var(--d-sockel); stroke-width: .8; }
-.dbild .spule.leer circle:first-child { stroke: var(--d-metall); stroke-dasharray: 2 2; }
-.dbild .nabe { fill: var(--d-rahmen); }
-.dbild.druckt .spule.aktiv { animation: d-drehen 2.4s linear infinite; }
-@keyframes d-drehen { to { transform: rotate(360deg); } }
-.dbild .schlauch { fill: none; stroke-width: 1.6; stroke-linecap: round; }
-.dbild.druckt .schlauch { stroke-dasharray: 3 3; animation: d-fliessen .8s linear infinite; }
-@keyframes d-fliessen { to { stroke-dashoffset: -6; } }
-.dbild .ace.trocknet .rahmen { stroke: #f59e0b; stroke-width: 1.2; }
-.dbild .wellen path { fill: none; stroke: #f59e0b; stroke-width: 1.2; stroke-linecap: round; animation: d-steigen 1.8s ease-in infinite; }
-.dbild .wellen path:nth-child(2) { animation-delay: .6s; }
+@keyframes d-fahrt { to { transform: translateX(64px); } }
+.dbild .ace.trocknet .haube { stroke: #f59e0b; stroke-width: 1.6; }
+.dbild .wellen path { fill: none; stroke: #f59e0b; stroke-width: 1.4; stroke-linecap: round; animation: d-steigen 1.8s ease-in infinite; }
+.dbild .wellen path:nth-child(2n) { animation-delay: .6s; }
 @keyframes d-steigen { 0% { transform: translateY(3px); opacity: 0; } 40% { opacity: 1; } 100% { transform: translateY(-4px); opacity: 0; } }
 .dbild .symbol { fill: var(--warn); }
 .dbild .haken { fill: none; stroke: var(--gut); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
@@ -293,3 +302,6 @@ footer a { color: var(--akzent); }
 .spulen-kurz.mehrere { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .spulen-kurz li.sk-einheit { grid-column: 1 / -1; display: block; background: none; padding: .4rem 0 0; font-size: .8rem; font-weight: 700; letter-spacing: .04em; color: var(--leise); }
 @media (max-width: 600px) { .spulen-kurz.mehrere { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.leise-knopf { justify-self: end; margin-top: -.5rem; min-height: 44px; padding: .25rem .5rem; border: 0; background: none; color: var(--leise); font-size: .875rem; text-decoration: underline; }
+.still .dbild, .still .dbild * { animation-play-state: paused !important; }
+@media (max-width: 420px) { .d-bild svg { width: 80px; } .d-karte { gap: .35rem .5rem; padding: .6rem; } }

@@ -6,14 +6,27 @@ A small self-hosted web app for the **Anycubic Kobra S1** in **LAN mode**: uploa
 
 The user interface is currently **German only**, and so are the code comments.
 
+## Screenshots
+
+Demo data, no real printer.
+
+| Overview and printer details | Sliced model with 3D preview |
+|---|---|
+| ![Start page with two printers, one printing with two ACE units](docs/uebersicht.png) | ![Sliced model with print time, filament and 3D preview](docs/ergebnis.png) |
+| **Print dialog** | **Phone** |
+| ![Print dialog with printer choice and ACE slot assignment](docs/druckdialog.png) | ![Start page on a phone](docs/handy.png) |
+
+The printer drawings are the app's own simplified illustrations, not Anycubic artwork.
+
 ## Features
 
 - Upload STL, 3MF or OBJ; 3D preview (three.js) on a 250 × 250 mm bed
 - Auto-slice with the Slicer Next command line (headless via `xvfb`): quality, material, scale, rotation, copies, supports, presets
 - Print time, filament (g), layers; download of the `.gcode.3mf`
 - Print start over LAN, including ACE slot assignment and multi-colour prints (one slot per part, colours from 3MF files)
-- **Several printers** (up to 8) with a switcher at the top; the print dialog asks which printer to use
-- **Up to four ACE units** per printer (16 slots), see "Known limits"
+- **Printer overview** at the top: one card per printer with an animated drawing of the printer and its ACE units; tap to open the details
+- **Several printers** (up to 8); the print dialog asks which printer to use
+- **Up to four ACE units** per printer (16 slots, one row per unit), see "Known limits"
 - Live printer card: state, progress, layer, remaining time and finish time, nozzle/bed temperature, fans, ACE temperature/humidity, camera
 - Spool tracking per ACE slot (estimated from the filament length the printer reports), consumption per print in the history, prints from other sources detected
 - Settings page: printers (name, IP, connection test), polling interval, defaults
