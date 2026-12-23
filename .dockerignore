@@ -1,0 +1,9 @@
+README.md
+CHANGELOG.md
+THIRD_PARTY_NOTICES.md
+LICENSE
+compose.yaml
+secrets/
+.git/
+.github/
+docs/

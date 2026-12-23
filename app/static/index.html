@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#2563eb">
+<title>3D-Druck</title>
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="stylesheet" href="/static/style.css?v=1.11.1">
+<script type="importmap">
+{ "imports": { "three": "/static/vendor/three/three.module.js", "three/addons/": "/static/vendor/addons/" } }
+</script>
+<script src="/static/vendor/mpegts/mpegts.js" defer></script>
+</head>
+<body>
+<header><h1>3D-Druck</h1><span id="geraet">Kobra S1</span><button type="button" id="e-oeffnen" class="kopf-knopf" aria-haspopup="dialog"><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M12 15.5A3.5 3.5 0 0 1 8.5 12 3.5 3.5 0 0 1 12 8.5a3.5 3.5 0 0 1 3.5 3.5 3.5 3.5 0 0 1-3.5 3.5m7.43-2.53c.04-.32.07-.64.07-.97s-.03-.66-.07-1l2.11-1.63c.19-.15.24-.42.12-.64l-2-3.46c-.12-.22-.39-.31-.61-.22l-2.49 1c-.52-.39-1.06-.73-1.69-.98l-.37-2.65A.506.506 0 0 0 14 2h-4c-.25 0-.46.18-.5.42l-.37 2.65c-.63.25-1.17.59-1.69.98l-2.49-1c-.22-.09-.49 0-.61.22l-2 3.46c-.13.22-.07.49.12.64L4.57 11c-.04.34-.07.67-.07 1s.03.65.07.97l-2.11 1.66c-.19.15-.25.42-.12.64l2 3.46c.12.22.39.3.61.22l2.49-1.01c.52.4 1.06.74 1.69.99l.37 2.65c.04.24.25.42.5.42h4c.25 0 .46-.18.5-.42l.37-2.65c.63-.26 1.17-.59 1.69-.99l2.49 1.01c.22.08.49 0 .61-.22l2-3.46c.12-.22.07-.49-.12-.64z"/></svg><span>Einstellungen</span></button></header>
+<main>
+  <section class="karte" id="k-drucker">
+    <div class="kopfzeile"><h2>Drucker</h2><span id="d-zustand" class="plakette" tabindex="-1" hidden><span class="punkt" aria-hidden="true"></span><span id="d-zustand-text"></span></span></div>
+    <p id="d-status" class="leise">Wird abgefragt …</p>
+    <p id="d-ansage" class="sr-only" role="status"></p>
+    <div id="d-live" class="live-raster" hidden>
+      <div class="ring-feld" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Druckfortschritt" id="d-ring-feld">
+        <svg class="ring" viewBox="0 0 120 120" aria-hidden="true"><circle class="ring-hg" cx="60" cy="60" r="52"></circle><circle id="d-ring" class="ring-wert" cx="60" cy="60" r="52"></circle></svg>
+        <div class="ring-text"><strong id="d-prozent">–</strong><span id="d-schicht" class="leise"></span></div>
+      </div>
+      <dl class="werte" id="d-werte">
+        <div class="breit"><dt>Datei</dt><dd id="d-datei">–</dd></div>
+        <div><dt>Restzeit</dt><dd id="d-rest">–</dd></div>
+        <div><dt>Fertig um</dt><dd id="d-ende">–</dd></div>
+      </dl>
+    </div>
+    <div class="kacheln" id="d-kacheln" hidden>
+      <div class="kachel" id="k-duese"><span class="k-name">Düse</span><span class="k-wert">–</span><span class="k-soll leise"></span><div class="mini"><div></div></div></div>
+      <div class="kachel" id="k-bett"><span class="k-name">Bett</span><span class="k-wert">–</span><span class="k-soll leise"></span><div class="mini"><div></div></div></div>
+      <div class="kachel" id="k-luefter"><span class="k-name">Lüfter</span><span class="k-wert">–</span><span class="k-soll leise"></span><div class="mini"><div></div></div></div>
+      <div class="kachel" id="k-ace"><span class="k-name">ACE</span><span class="k-wert">–</span><span class="k-soll leise"></span></div>
+    </div>
+    <div class="knoepfe" id="d-knoepfe" hidden>
+      <button id="d-pause">Pause</button><button id="d-weiter">Fortsetzen</button><button id="d-stopp" class="gefahr">Abbrechen</button>
+    </div>
+    <h3>ACE-Spulen</h3>
+    <ul id="spulen-kurz" class="spulen-kurz"><li class="leise">Wird abgefragt …</li></ul>
+    <p id="offen-hinweis" class="offen" hidden><span id="offen-text"></span> <button type="button" id="offen-zuordnen">Zuordnen</button></p>
+    <details class="klapp" id="k-spulen"><summary>Spulen verwalten</summary>
+      <ul id="spulen" class="liste spulen"><li class="leise">Wird abgefragt …</li></ul>
+    </details>
+    <details class="klapp" id="k-kamera"><summary>Kamera</summary>
+      <video id="kamera" muted playsinline controls hidden></video>
+      <p id="kamera-text" class="leise">Kamera öffnen, um das Live-Bild zu laden.</p>
+    </details>
+  </section>
+
+  <section class="karte">
+    <h2>1. Modell</h2>
+    <label class="ablage" id="ablage">
+      <input type="file" id="datei" accept=".stl,.3mf,.obj,model/stl,model/3mf,model/obj,application/sla,application/vnd.ms-pki.stl,application/vnd.ms-package.3dmanufacturing-3dmodel+xml,application/octet-stream">
+      <span id="ablage-text">STL, 3MF oder OBJ hierher ziehen oder antippen</span>
+    </label>
+    <div id="empfehlung" class="empfehlung" role="status" hidden>
+      <p id="empfehlung-text"></p>
+      <button id="empfehlung-uebernehmen" type="button">Übernehmen</button>
+    </div>
+    <div id="ansicht-wahl" class="knoepfe" role="radiogroup" aria-label="Ansicht" hidden>
+      <button type="button" class="wahl" role="radio" data-wert="hochgeladen" aria-checked="true">Hochgeladen</button>
+      <button type="button" class="wahl" role="radio" data-wert="gedruckt" aria-checked="false">Wie gedruckt</button></div>
+    <div id="ansicht" class="ansicht" hidden></div>
+    <p id="ansicht-hinweis" class="hinweis" hidden>„Wie gedruckt“ zeigt die Lage nach dem Slicen: so gedreht und an der Stelle, wie der Slicer es auf das Bett legt (Raster = 250 × 250 mm, 10-mm-Felder). Das Modell erscheint in der Farbe des gewählten ACE-Fachs.</p>
+  </section>
+
+  <section class="karte">
+    <h2>2. Einstellungen</h2>
+    <h3>Farbe (ACE-Fach)</h3>
+    <div id="farbwahl" class="knoepfe" role="radiogroup" aria-label="Farbe"><span class="leise">Wird vom Drucker abgefragt …</span></div>
+    <div id="mehrfarb" class="mehrfarb" hidden>
+      <h3 id="mehrfarb-titel">Farbe je Teil</h3>
+      <p id="mehrfarb-text" class="hinweis" aria-live="polite"></p>
+      <div id="mehrfarb-zeilen"></div>
+      <button id="mehrfarb-einfarbig" type="button" hidden>Alles einfarbig</button>
+    </div>
+    <h3 id="h-qual">Qualität</h3>
+    <div role="radiogroup" aria-labelledby="h-qual">
+      <div id="qualitaet" class="knoepfe"></div>
+      <details class="klapp" id="k-qual-mehr"><summary>Weitere Qualitäten</summary><div id="qualitaet-mehr" class="knoepfe"></div></details>
+    </div>
+    <h3 id="h-mat">Material</h3>
+    <div role="radiogroup" aria-labelledby="h-mat">
+      <div id="material" class="knoepfe"></div>
+      <details class="klapp" id="k-mat-mehr"><summary>Weitere Materialien</summary><div id="material-mehr" class="knoepfe"></div></details>
+    </div>
+    <h3>Stützen</h3>
+    <div class="knoepfe" id="stuetzen" role="radiogroup" aria-label="Stützen">
+      <button type="button" class="wahl" role="radio" data-wert="aus" aria-checked="true">Aus</button>
+      <button type="button" class="wahl" role="radio" data-wert="baum" aria-checked="false">Baum</button>
+      <button type="button" class="wahl" role="radio" data-wert="normal" aria-checked="false">Normal</button></div>
+    <details class="klapp" id="k-anpassen"><summary>Anpassen <span id="anpassen-wert" class="wert"></span></summary>
+      <div class="zeile"><label for="groesse">Größe</label><input id="groesse" type="number" min="10" max="500" step="5" value="100"><span>%</span></div>
+      <div class="zeile"><span>Drehen</span><div class="knoepfe" id="drehung" role="radiogroup" aria-label="Drehen">
+        <button type="button" class="wahl" role="radio" data-wert="0" aria-checked="true">Auto</button>
+        <button type="button" class="wahl" role="radio" data-wert="90" aria-checked="false">90°</button>
+        <button type="button" class="wahl" role="radio" data-wert="180" aria-checked="false">180°</button>
+        <button type="button" class="wahl" role="radio" data-wert="270" aria-checked="false">270°</button></div></div>
+      <div class="zeile"><label for="kopien">Kopien</label><input id="kopien" type="number" min="1" max="20" value="1"></div>
+      <div class="zeile"><label for="vorlage">Vorlage</label>
+        <select id="vorlage"><option value="">– keine –</option></select>
+        <button id="vorlage-speichern" type="button">Speichern</button>
+        <button id="vorlage-loeschen" type="button">Löschen</button></div>
+    </details>
+  </section>
+
+  <section class="karte">
+    <button id="slicen" class="haupt" disabled>Slicen</button>
+    <div id="slice-balken" class="balken laeuft" hidden><div></div></div>
+    <p id="status" role="status" aria-live="polite"></p>
+    <div id="ergebnis" hidden>
+      <dl class="werte">
+        <div><dt>Druckzeit</dt><dd id="w-zeit">–</dd></div>
+        <div><dt>Filament</dt><dd id="w-filament">–</dd></div>
+        <div><dt>Schichten</dt><dd id="w-schichten">–</dd></div>
+        <div id="w-wechsel-feld" hidden><dt>Farbwechsel</dt><dd id="w-wechsel">–</dd></div>
+      </dl>
+      <p id="w-farben" class="hinweis" hidden></p>
+      <div class="knoepfe">
+        <a id="herunterladen" class="knopf" href="#">Datei herunterladen</a>
+        <button id="druck-oeffnen" class="haupt">Drucken …</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="karte" id="druckdialog" hidden>
+    <h2>Drucken</h2>
+    <p id="dd-job" class="leise"></p>
+    <div id="dd-ace"></div>
+    <details class="klapp kalibrierung" id="k-kalib"><summary>Kalibrierung vor dem Druck <span id="kalib-wert" class="wert">aus</span></summary>
+      <p class="hinweis">Normalerweise alles aus lassen: Der Drucker nutzt dann seine gespeicherten Messwerte. Jeder Schalter verlängert den Start um einige Minuten.</p>
+      <label class="bestaetigen leicht"><input type="checkbox" id="dd-nivellieren" aria-describedby="h-nivellieren"> Bett vermessen</label>
+      <p class="hinweis einzug" id="h-nivellieren">Tastet die Druckplatte ab, damit die erste Schicht überall gleich dick wird. Einschalten nach Platte getauscht, Drucker verschoben oder wenn die erste Schicht stellenweise nicht haftet oder zu dünn ist.</p>
+      <label class="bestaetigen leicht"><input type="checkbox" id="dd-vibration" aria-describedby="h-vibration"> Vibrationsausgleich messen</label>
+      <p class="hinweis einzug" id="h-vibration">Misst, wie der Drucker bei schnellen Bewegungen schwingt, und gleicht das aus. Einschalten nach Umstellen auf einen anderen Untergrund oder wenn an Kanten feine Wellen („Geisterbilder“) zu sehen sind.</p>
+      <label class="bestaetigen leicht"><input type="checkbox" id="dd-fluss" aria-describedby="h-fluss"> Fluss kalibrieren</label>
+      <p class="hinweis einzug" id="h-fluss">Prüft vor dem Druck, wie das Filament durch die Düse fließt, und passt die Menge an. Einschalten bei neuer Filamentsorte oder wenn Wände Lücken, Wülste oder ungleichmäßige Ecken zeigen. Bei Anycubic PLA+ mit dem passenden Profil selten nötig.</p>
+    </details>
+    <p class="hinweis">Mit ACE-Fächern schaltet die App beim Start die Trocknung des ACE ein (45 °C, Dauer = Druckzeit aufgerundet, 2–24 h). Läuft schon eine Trocknung, bleibt sie, wie sie ist.</p>
+    <label class="bestaetigen"><input type="checkbox" id="dd-bett"> Das Druckbett ist leer und sauber.</label>
+    <div class="knoepfe">
+      <button id="dd-start" class="haupt" disabled>Druck starten</button>
+      <button id="dd-abbruch" type="button">Schließen</button>
+    </div>
+    <p id="dd-status" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="karte">
+    <h2 id="h-verlauf" tabindex="-1">Verlauf</h2>
+    <p id="verlauf-status" class="sr-only" role="status"></p>
+    <ul id="verlauf" class="liste"></ul>
+    <details class="klapp" id="k-zaehlung"><summary>Wie wird der Verbrauch gezählt?</summary>
+      <p class="hinweis">Verbrauch und Rest sind geschätzt: aus der Filamentlänge, die der Drucker nach jedem Druck meldet. Gezählt werden auch Drucke, die nicht aus dieser App kommen; sie stehen als eigener Eintrag im Verlauf. Der Drucker meldet aber nur den letzten Druck: Was lief, während die App aus war, fehlt. Ist das Fach unklar, bitte am Eintrag zuordnen.</p>
+    </details>
+  </section>
+</main>
+<dialog id="einstellungen" aria-labelledby="e-titel">
+  <form id="e-form" method="dialog" novalidate>
+    <div class="kopfzeile"><h2 id="e-titel" tabindex="-1" autofocus>Einstellungen</h2><button type="button" id="e-zu" class="kopf-knopf" aria-label="Schließen">✕</button></div>
+    <fieldset>
+      <legend>Drucker</legend>
+      <label for="e-ip">IP-Adresse des Druckers</label>
+      <div class="zeile-feld"><input id="e-ip" inputmode="url" autocomplete="off" spellcheck="false" placeholder="z. B. 192.168.1.50" aria-describedby="e-ip-hinweis e-test-text">
+        <button type="button" id="e-test">Verbindung testen</button></div>
+      <p id="e-ip-hinweis" class="hinweis">Leer lassen, wenn kein Drucker angebunden werden soll. Der Drucker muss im LAN-Modus sein.</p>
+      <p id="e-test-text" class="hinweis" role="status"></p>
+    </fieldset>
+    <fieldset>
+      <legend>Abfragetakt</legend>
+      <p class="hinweis" id="e-takt-hinweis">Wie oft die App den Drucker nach Temperatur, Fortschritt und Fächern fragt. Kürzer heißt aktuellere Werte und etwas mehr Last auf dem Drucker. Erlaubt: 2 bis 60 Sekunden.</p>
+      <div class="zwei">
+        <div><label for="e-takt-druck">Während eines Drucks (s)</label><input id="e-takt-druck" aria-describedby="e-takt-hinweis" type="number" min="2" max="60" step="1" inputmode="numeric"></div>
+        <div><label for="e-takt-leer">Sonst (s)</label><input id="e-takt-leer" aria-describedby="e-takt-hinweis" type="number" min="2" max="60" step="1" inputmode="numeric"></div>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Vorauswahl</legend>
+      <div class="zwei">
+        <div><label for="e-std-qual">Qualität</label><select id="e-std-qual"></select></div>
+        <div><label for="e-std-mat">Material</label><select id="e-std-mat"></select></div>
+      </div>
+      <details class="klapp" id="e-k-qual"><summary><span id="e-qual-titel">Sichtbare Qualitätsstufen</span> <span class="wert" id="e-qual-wert"></span></summary><div id="e-qual" class="haken" role="group" aria-labelledby="e-qual-titel"></div></details>
+      <details class="klapp" id="e-k-mat"><summary><span id="e-mat-titel">Sichtbare Materialien</span> <span class="wert" id="e-mat-wert"></span></summary><div id="e-mat" class="haken" role="group" aria-labelledby="e-mat-titel"></div></details>
+      <p class="hinweis">Alle anderen stehen weiter unter „Weitere“.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Speicher</legend>
+      <label for="e-keep">Gespeicherte Aufträge</label>
+      <input id="e-keep" type="number" min="5" max="200" step="1" inputmode="numeric" aria-describedby="e-keep-hinweis">
+      <p id="e-keep-hinweis" class="hinweis">Ältere Aufträge samt Dateien werden beim nächsten Slicen gelöscht. Erlaubt: 5 bis 200.</p>
+    </fieldset>
+    <p id="e-status" class="hinweis fehlertext" role="alert"></p>
+    <div class="knoepfe"><button type="submit" id="e-speichern" class="haupt">Speichern</button><button type="button" id="e-abbrechen">Abbrechen</button></div>
+  </form>
+</dialog>
+<footer id="fuss"></footer>
+<script type="module" src="/static/app.js?v=1.11.1"></script>
+</body>
+</html>
