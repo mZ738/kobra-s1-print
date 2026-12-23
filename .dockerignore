@@ -7,3 +7,4 @@ secrets/
 .git/
 .github/
 docs/
+tests/

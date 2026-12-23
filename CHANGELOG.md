@@ -1,6 +1,45 @@
 # Changelog
 
-Versioning follows [SemVer](https://semver.org/): features bump the minor version, fixes the patch version.
+Versioning follows [SemVer](https://semver.org/): breaking changes bump the major version, features the minor version, fixes the patch version.
+
+## 2.0.0
+
+- **English and German user interface.** New setting "Sprache / Language" on the settings page: automatic (default, follows the browser language: German if the first German or English entry of the browser's language list is German, otherwise English), German or English. The choice applies at once, without a reload. All texts, screen-reader announcements, confirmations, error messages, numbers, dates and times follow the chosen language.
+- Code, comments, file names, API, settings and data files are now English.
+
+### Breaking changes
+
+- **HTTP API paths renamed** (only relevant if you call the API yourself):
+
+  | 1.x | 2.0 |
+  |---|---|
+  | `/gesund` | `/health` |
+  | `/api/optionen` | `/api/options` |
+  | `/api/einstellungen`, `/api/einstellungen/test` | `/api/settings`, `/api/settings/test` |
+  | `/api/slicen` | `/api/slice` |
+  | `/api/verlauf` | `/api/history` |
+  | `/api/vorlagen` | `/api/presets` |
+  | `/api/jobs/{job}/datei`, `/modell`, `/gedruckt`, `/drucken` | `/api/jobs/{job}/file`, `/model`, `/printed`, `/print` |
+  | `/api/drucker/alle` | `/api/printers` |
+  | `/api/drucker/status`, `/bett-frei`, `/befehl/{action}`, `/kamera` | `/api/printer/status`, `/bed-clear`, `/command/{action}`, `/camera` |
+  | `/api/spulen`, `/api/spulen/buchung`, `/api/spulen/{slot}/gewicht`, `/neu` | `/api/spools`, `/api/spools/booking`, `/api/spools/{slot}/weight`, `/new` |
+  | query parameter `?d=<printer id>` | `?printer=<printer id>` |
+
+  Request and response fields are English as well (e.g. `modell` → `model`, `fach` → `slot`, `buchungen` → `bookings`).
+- **Error responses** are now `{"error": {"code": "…", "params": {…}, "field": "…", "message": "…"}}` instead of `{"fehler": "…"}`. `code` is stable, `message` is an English fallback text; the web page shows the text in its own language. `field` is only set for settings errors.
+- **Data files are migrated automatically** on the first start: `einstellungen.json` → `settings.json`, `vorlagen.json` → `presets.json`, `spulen.json` → `spools-d1.json`, `spulen-<id>.json` → `spools-<id>.json`, `jobs/<job>/info.json` → `jobs/<job>/job.json` (and the cached `gedruckt.stl` → `printed.stl`), all with English keys. Each old file is kept as `<name>.v1.bak`; nothing is deleted. A file that cannot be read is only moved to its `.v1.bak` and logged. Invalid single values are kept and fall back to the default when read, with a log warning, as before. To go back to 1.12.0, rename the `.v1.bak` files back.
+- **Environment variables renamed:** `DRUCKER_IP` → `PRINTER_IP`, `DUESE` → `NOZZLE`, `TROCKNEN_TEMP` → `DRYING_TEMP`. The old names still work until 3.0.0 and log a warning. The default password file is now `/run/secrets/print_password`; `/run/secrets/druck_password` is still used if only it exists (with a warning). An explicit `AUTH_FILE` is unchanged.
+- Basic Auth realm is now `kobra-s1-print` (browsers may ask for the password once more).
+- Docker: the user in the image is now `app` (same uid 10001, so the volume keeps working); the uvicorn module is `main:app`.
+- Browser storage keys (selected printer, slot choice, paused motion) are English; the old values are read once as fallback.
+
+### Fixes
+
+- The colour swatch next to a filament in the print dialog was stretched to an oval.
+- A request without a valid JSON body (e.g. `DELETE /api/presets` without body) answered 500; now 400 with code `invalid_json`.
+- Rebuilding the print dialog (e.g. after a language change) kept the slot defaults instead of a slot chosen by hand.
+- Old bookmarks to the history page (`#verlauf`) open the history page (`#history`).
+- German dates in the history are formatted like the other dates.
 
 ## 1.12.0
 

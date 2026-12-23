@@ -3,141 +3,160 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { unzipSync, strFromU8 } from 'three/addons/libs/fflate.module.js';
+import { t, num, errorText, setLanguage, storedLanguage, onLanguageChange, fmtDateTime, fmtDate, fmtShortDateTime, locale, lang } from './i18n.js?v=2.0.0';
 
 const $ = (id) => document.getElementById(id);
-// Sichtbare Materialien und Qualitaeten kommen seit 1.11.0 aus den Einstellungen (/api/optionen -> einstellungen)
-const auswahl = { qualitaet: null, material: null, drehung: 0, stuetzen: 'aus' };
-let datei = null;
-let aktJob = null;
-let optionen = null;
-let druckerDa = false;
-let aceFaecher = [];
-let spulen = [];
-let farbKey = '';
-let aktivesFach = null;
-let gewaehltesFach = (() => { try { const v = localStorage.getItem('fach'); return v === null ? null : Number(v); } catch { return null; } })();
+const store = {
+  get(k, old) { try { const v = localStorage.getItem(k); return v === null && old ? localStorage.getItem(old) : v; } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* no storage */ } },
+};
+setLanguage(storedLanguage());   // until the settings are loaded: last choice or browser language
 
-// --- Mehrere Drucker, mehrere ACE-Einheiten (1.12.0) ---
-let druckerListe = [];
-let druckerId = (() => { try { return localStorage.getItem('drucker') || ''; } catch { return ''; } })();
-let aceEinheiten = 1;
-// Drucker-bezogene Pfade tragen die Kennung des gewaehlten Druckers
-function dq(pfad, id = druckerId) { return id ? `${pfad}${pfad.includes('?') ? '&' : '?'}d=${encodeURIComponent(id)}` : pfad; }
-// Fachnummer ab 0 ueber alle Einheiten: Einheit * 4 + Fach
-function fachName(i) { i = Number(i); return (aceEinheiten > 1 || i >= 4) ? `ACE ${Math.floor(i / 4) + 1} · Fach ${(i % 4) + 1}` : `Fach ${i + 1}`; }
-function fachKurz(i) { i = Number(i); return (aceEinheiten > 1 || i >= 4) ? `${Math.floor(i / 4) + 1}.${(i % 4) + 1}` : String(i + 1); }
-function druckerName(id = druckerId) { return (druckerListe.find((d) => d.id === id) || {}).name || ''; }
+// Visible materials and qualities come from the settings since 1.11.0 (/api/options -> settings)
+const selection = { quality: null, material: null, rotation: 0, supports: 'off' };
+let file = null;
+let curJob = null;
+let options = null;
+let printerReady = false;
+let aceSlots = [];
+let spools = [];
+let colorKey = '';
+let activeSlot = null;
+let chosenSlot = (() => { const v = store.get('slot', 'fach'); return v === null ? null : Number(v); })();
 
-async function api(pfad, opt = {}) {
-  const r = await fetch(pfad, opt);
+// --- Several printers, several ACE units (1.12.0) ---
+let printerList = [];
+let printerId = store.get('printer', 'drucker') || '';
+let aceUnits = 1;
+// Printer-related paths carry the id of the selected printer
+function pq(path, id = printerId) { return id ? `${path}${path.includes('?') ? '&' : '?'}printer=${encodeURIComponent(id)}` : path; }
+// Slot number from 0 across all units: unit * 4 + slot
+function slotName(i) { i = Number(i); return (aceUnits > 1 || i >= 4) ? t('slot.unitSlot', { unit: Math.floor(i / 4) + 1, slot: (i % 4) + 1 }) : t('slot.slot', { slot: i + 1 }); }
+function slotShort(i) { i = Number(i); return (aceUnits > 1 || i >= 4) ? `${Math.floor(i / 4) + 1}.${(i % 4) + 1}` : String(i + 1); }
+function printerName(id = printerId) { return (printerList.find((d) => d.id === id) || {}).name || ''; }
+const grams = (g) => t('unit.grams', { g: num(Math.round(Number(g) || 0)) });
+
+async function api(path, opt = {}) {
+  const r = await fetch(path, opt);
   let j = {};
-  try { j = await r.json(); } catch { /* leer */ }
-  if (!r.ok) { const e = new Error(j.fehler || `HTTP ${r.status}`); e.daten = j; throw e; }
+  try { j = await r.json(); } catch { /* empty */ }
+  if (!r.ok) { const e = new Error(j.error ? errorText(j.error) : `HTTP ${r.status}`); e.data = j; throw e; }
   return j;
 }
 
-// --- Auswahlknoepfe ---
-function waehlen(gruppe, id) {
-  document.querySelectorAll(`[data-gruppe="${gruppe}"]`).forEach((b) => {
-    const an = b.dataset.id === id; b.setAttribute('aria-checked', an ? 'true' : 'false');
-    // Eine gewaehlte Option darf nie eingeklappt verborgen sein (1.10.1)
-    const d = b.closest('details'); if (an && d && !d.open) d.open = true;
+// --- Choice buttons ---
+function choose(group, id) {
+  document.querySelectorAll(`[data-group="${group}"]`).forEach((b) => {
+    const on = b.dataset.id === id; b.setAttribute('aria-checked', on ? 'true' : 'false');
+    // A chosen option must never be hidden in a collapsed section (1.10.1)
+    const d = b.closest('details'); if (on && d && !d.open) d.open = true;
   });
-  auswahl[gruppe] = id;
-  pruefen();
+  selection[group] = id;
+  check();
 }
-// Qualitaet: drei Stufen sichtbar, die uebrigen unter "Weitere Qualitaeten"
-const QUALI_NAME = { '0.12mm Standard': 'Fein · 0,12 mm', '0.20mm Standard': 'Standard · 0,20 mm', '0.28mm Standard': 'Schnell · 0,28 mm' };
-function knopf(ziel, eintrag, gruppe, text) {
+// Quality: three levels visible, the others under "More qualities"
+const QUALITY_NAME = { '0.12mm Standard': ['quality.fine', 0.12], '0.20mm Standard': ['quality.standard', 0.2], '0.28mm Standard': ['quality.fast', 0.28] };
+function qualityLabel(name) { const q = QUALITY_NAME[name]; return q ? t(q[0], { mm: num(q[1], 2) }) : undefined; }
+function choiceButton(target, entry, group, text) {
   const b = document.createElement('button');
-  b.type = 'button'; b.className = 'wahl'; b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', 'false');
-  b.textContent = text || eintrag.name.replace(/^Anycubic /, '');
-  b.dataset.gruppe = gruppe; b.dataset.id = eintrag.id;
-  b.onclick = () => waehlen(gruppe, eintrag.id);
-  ziel.appendChild(b);
+  b.type = 'button'; b.className = 'choice'; b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', 'false');
+  b.textContent = text || entry.name.replace(/^Anycubic /, '');
+  b.dataset.group = group; b.dataset.id = entry.id;
+  b.onclick = () => choose(group, entry.id);
+  target.appendChild(b);
 }
-document.querySelectorAll('#drehung .wahl').forEach((b) => {
+document.querySelectorAll('#rotation .choice').forEach((b) => {
   b.onclick = () => {
-    document.querySelectorAll('#drehung .wahl').forEach((x) => x.setAttribute('aria-checked', x === b ? 'true' : 'false'));
-    auswahl.drehung = Number(b.dataset.wert); anpassenText();
+    document.querySelectorAll('#rotation .choice').forEach((x) => x.setAttribute('aria-checked', x === b ? 'true' : 'false'));
+    selection.rotation = Number(b.dataset.value); adjustText();
   };
 });
-document.querySelectorAll('#stuetzen .wahl').forEach((b) => { b.onclick = () => stuetzenSetzen(b.dataset.wert); });
-function stuetzenSetzen(w) { document.querySelectorAll('#stuetzen .wahl').forEach((x) => x.setAttribute('aria-checked', x.dataset.wert === w ? 'true' : 'false')); auswahl.stuetzen = w; }
-const STUETZEN_NAME = { aus: 'ohne Stützen', baum: 'Stützen „Baum“', normal: 'Stützen „Normal“' };
-function drehungSetzen(w) { document.querySelectorAll('#drehung .wahl').forEach((x) => x.setAttribute('aria-checked', Number(x.dataset.wert) === w ? 'true' : 'false')); auswahl.drehung = w; anpassenText(); }
-// Titelzeile von "Anpassen" zeigt die aktuellen Werte, damit nichts Geaendertes verborgen bleibt (1.10.1)
-function anpassenText() {
-  const g = Number($('groesse').value) || 100, k = Number($('kopien').value) || 1, v = $('vorlage').value;
-  $('anpassen-wert').textContent = `· ${g} % · Drehen ${auswahl.drehung ? auswahl.drehung + '°' : 'Auto'} · ${k} ${k === 1 ? 'Kopie' : 'Kopien'}${v ? ' · Vorlage „' + v + '“' : ''}`;
-  $('k-anpassen').classList.toggle('geaendert', g !== 100 || k !== 1 || auswahl.drehung !== 0 || !!v);
+document.querySelectorAll('#supports .choice').forEach((b) => { b.onclick = () => supportsSet(b.dataset.value); });
+function supportsSet(w) { document.querySelectorAll('#supports .choice').forEach((x) => x.setAttribute('aria-checked', x.dataset.value === w ? 'true' : 'false')); selection.supports = w; }
+const supportsName = (w) => t(`supports.name.${w}`);
+function rotationSet(w) { document.querySelectorAll('#rotation .choice').forEach((x) => x.setAttribute('aria-checked', Number(x.dataset.value) === w ? 'true' : 'false')); selection.rotation = w; adjustText(); }
+// The "Adjust" summary shows the current values, so that nothing changed stays hidden (1.10.1)
+function adjustText() {
+  const g = Number($('scale').value) || 100, k = Number($('copies').value) || 1, v = $('preset').value;
+  $('adjust-value').textContent = `· ${num(g)} % · ${t('adjust.rotate')} ${selection.rotation ? selection.rotation + '°' : t('rotate.auto')} · ${t('adjust.copies', { n: k, count: num(k) })}${v ? ' · ' + t('adjust.preset', { name: v }) : ''}`;
+  $('f-adjust').classList.toggle('changed', g !== 100 || k !== 1 || selection.rotation !== 0 || !!v);
 }
-$('groesse').addEventListener('input', anpassenText);
-$('kopien').addEventListener('input', anpassenText);
+$('scale').addEventListener('input', adjustText);
+$('copies').addEventListener('input', adjustText);
 
-// Knoepfe fuer Qualitaet und Material nach den Einstellungen bauen (1.11.0). vorwahl=true setzt die Vorauswahl,
-// sonst bleibt die aktuelle Wahl stehen (nach dem Speichern der Einstellungen).
-function profileZeigen(vorwahl) {
-  const e = optionen.einstellungen || {};
-  const sichtQ = e.qualitaeten_sichtbar || [], sichtM = e.materialien_sichtbar || [];
-  ['qualitaet', 'qualitaet-mehr', 'material', 'material-mehr'].forEach((id) => { $(id).textContent = ''; });
-  const qs = [...optionen.qualitaet].sort((a, b) => (sichtQ.indexOf(a.name) + 1 || 99) - (sichtQ.indexOf(b.name) + 1 || 99));
-  qs.forEach((q) => (sichtQ.includes(q.name) ? knopf($('qualitaet'), q, 'qualitaet', QUALI_NAME[q.name]) : knopf($('qualitaet-mehr'), q, 'qualitaet')));
-  $('k-qual-mehr').hidden = !$('qualitaet-mehr').children.length;
-  const ms = [...optionen.material].sort((a, b) => (sichtM.indexOf(a.name) + 1 || 99) - (sichtM.indexOf(b.name) + 1 || 99));
-  ms.forEach((m) => knopf(sichtM.includes(m.name) ? $('material') : $('material-mehr'), m, 'material'));
-  $('k-mat-mehr').hidden = !$('material-mehr').children.length;
-  const finde = (liste, name) => liste.find((x) => x.name === name);
-  const q = (!vorwahl && auswahl.qualitaet) || (finde(optionen.qualitaet, e.standard_qualitaet) || optionen.qualitaet.find((x) => /0\.20mm Standard/.test(x.name)) || optionen.qualitaet[0]).id;
-  const m = (!vorwahl && auswahl.material) || (finde(optionen.material, e.standard_material) || finde(optionen.material, 'Anycubic PLA+') || optionen.material[0]).id;
-  waehlen('qualitaet', q); waehlen('material', m);
-}
-
-async function laden() {
-  optionen = await api('/api/optionen');
-  druckerDa = optionen.drucker;
-  druckerListe = optionen.drucker_liste || [];
-  if (!druckerListe.some((d) => d.id === druckerId)) druckerId = (druckerListe[0] || {}).id || '';
-  wahlZeichnen();
-  profileZeigen(true);
-  const fuss = $('fuss'), quelle = document.createElement('a');
-  quelle.href = optionen.quelle; quelle.target = '_blank'; quelle.rel = 'noopener';
-  quelle.textContent = 'Quellcode auf GitHub ↗'; quelle.setAttribute('aria-label', 'Quellcode auf GitHub (öffnet einen neuen Tab)');
-  fuss.textContent = [`Kobra S1 Print ${optionen.version}`, optionen.slicer ? `Slicer Next ${optionen.slicer}` : '', String(optionen.duese || '').replace(/^Anycubic /, ''), ''].filter((x, i, a) => x || i === a.length - 1).join(' · ');
-  fuss.append(quelle, ' · MIT-Lizenz · kein Produkt von Anycubic');
-  await vorlagenLaden(); anpassenText(); await verlaufLaden(); druckerAbfragen();
+// Build the quality and material buttons from the settings (1.11.0). preselect=true applies the defaults,
+// otherwise the current choice stays (after saving the settings).
+function profilesShow(preselect) {
+  const e = options.settings || {};
+  const visQ = e.visible_qualities || [], visM = e.visible_materials || [];
+  ['quality', 'quality-more', 'material', 'material-more'].forEach((id) => { $(id).textContent = ''; });
+  const qs = [...options.quality].sort((a, b) => (visQ.indexOf(a.name) + 1 || 99) - (visQ.indexOf(b.name) + 1 || 99));
+  qs.forEach((q) => (visQ.includes(q.name) ? choiceButton($('quality'), q, 'quality', qualityLabel(q.name)) : choiceButton($('quality-more'), q, 'quality')));
+  $('f-quality-more').hidden = !$('quality-more').children.length;
+  const ms = [...options.material].sort((a, b) => (visM.indexOf(a.name) + 1 || 99) - (visM.indexOf(b.name) + 1 || 99));
+  ms.forEach((m) => choiceButton(visM.includes(m.name) ? $('material') : $('material-more'), m, 'material'));
+  $('f-material-more').hidden = !$('material-more').children.length;
+  const find = (list, name) => list.find((x) => x.name === name);
+  const q = (!preselect && selection.quality) || (find(options.quality, e.default_quality) || options.quality.find((x) => /0\.20mm Standard/.test(x.name)) || options.quality[0]).id;
+  const m = (!preselect && selection.material) || (find(options.material, e.default_material) || find(options.material, 'Anycubic PLA+') || options.material[0]).id;
+  choose('quality', q); choose('material', m);
 }
 
-// --- Vorlagen ---
-let vorlagen = {};
-async function vorlagenLaden() {
-  vorlagen = await api('/api/vorlagen');
-  const s = $('vorlage'); s.length = 1;
-  Object.keys(vorlagen).sort().forEach((n) => s.add(new Option(n, n)));
+function footerDraw() {
+  if (!options) return;
+  const foot = $('footer'), src = document.createElement('a');
+  src.href = options.source; src.target = '_blank'; src.rel = 'noopener';
+  src.textContent = t('footer.source'); src.setAttribute('aria-label', t('footer.sourceAria'));
+  foot.textContent = [`Kobra S1 Print ${options.version}`, options.slicer ? `Slicer Next ${options.slicer}` : '', String(options.nozzle || '').replace(/^Anycubic /, ''), ''].filter((x, i, a) => x || i === a.length - 1).join(' · ');
+  foot.append(src, t('footer.tail'));
 }
-$('vorlage').onchange = () => {
-  const v = vorlagen[$('vorlage').value]; if (!v) return;
-  if (v.qualitaet) waehlen('qualitaet', v.qualitaet);
-  if (v.material) waehlen('material', v.material);
-  $('groesse').value = v.groesse; $('kopien').value = v.kopien; drehungSetzen(v.drehung); stuetzenSetzen(v.stuetzen || 'aus');
-  anpassenText();
+
+async function load() {
+  options = await api('/api/options');
+  if ((options.settings || {}).language) setLanguage(options.settings.language);
+  printerReady = options.has_printer;
+  printerList = options.printers || [];
+  if (!printerList.some((d) => d.id === printerId)) printerId = (printerList[0] || {}).id || '';
+  overviewDraw();
+  profilesShow(true);
+  footerDraw();
+  await presetsLoad(); adjustText(); await historyLoad(); printerPoll();
+}
+
+// --- Presets ---
+let presets = {};
+async function presetsLoad() {
+  presets = await api('/api/presets');
+  const s = $('preset'); s.length = 1;
+  Object.keys(presets).sort().forEach((n) => s.add(new Option(n, n)));
+}
+$('preset').onchange = () => {
+  const v = presets[$('preset').value]; if (!v) return;
+  if (v.quality) choose('quality', v.quality);
+  if (v.material) choose('material', v.material);
+  $('scale').value = v.scale; $('copies').value = v.copies; rotationSet(v.rotation); supportsSet(v.supports || 'off');
+  adjustText();
 };
-$('vorlage-speichern').onclick = async () => {
-  const name = prompt('Name der Vorlage', $('vorlage').value || ''); if (!name) return;
-  vorlagen = await api('/api/vorlagen', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, ...auswahl, groesse: $('groesse').value, kopien: $('kopien').value }) });
-  await vorlagenLaden(); $('vorlage').value = name; anpassenText();
+$('preset-save').onclick = async () => {
+  const name = prompt(t('preset.namePrompt'), $('preset').value || ''); if (!name) return;
+  presets = await api('/api/presets', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, ...selection, scale: $('scale').value, copies: $('copies').value }) });
+  await presetsLoad(); $('preset').value = name; adjustText();
 };
-$('vorlage-loeschen').onclick = async () => {
-  const name = $('vorlage').value; if (!name) return;
-  await api('/api/vorlagen', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
-  await vorlagenLaden(); anpassenText();
+$('preset-delete').onclick = async () => {
+  const name = $('preset').value; if (!name) return;
+  await api('/api/presets', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+  await presetsLoad(); adjustText();
 };
 
-// --- 3D-Ansicht ---
+// --- Drop area text: kept as a function, so that a language change can draw it again ---
+let dropText = () => t('drop.prompt');
+function dropSet(fn) { dropText = fn; $('drop-text').textContent = fn(); }
+
+// --- 3D view ---
 let renderer, scene, camera, controls, mesh;
-function ansichtAufbauen() {
-  const el = $('ansicht'); el.hidden = false;
+function viewerBuild() {
+  const el = $('viewer'); el.hidden = false;
   if (renderer) return;
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(45, el.clientWidth / el.clientHeight, 0.1, 5000);
@@ -145,1058 +164,1123 @@ function ansichtAufbauen() {
   renderer.setPixelRatio(window.devicePixelRatio); renderer.setSize(el.clientWidth, el.clientHeight);
   el.appendChild(renderer.domElement);
   scene.add(new THREE.HemisphereLight(0xffffff, 0x888888, 2.2));
-  const licht = new THREE.DirectionalLight(0xffffff, 1.4); licht.position.set(1, 2, 3); scene.add(licht);
-  const bett = new THREE.GridHelper(250, 25, 0x888888, 0xcccccc); bett.rotation.x = Math.PI / 2; scene.add(bett); // 250 x 250 mm
+  const light = new THREE.DirectionalLight(0xffffff, 1.4); light.position.set(1, 2, 3); scene.add(light);
+  const bed = new THREE.GridHelper(250, 25, 0x888888, 0xcccccc); bed.rotation.x = Math.PI / 2; scene.add(bed); // 250 x 250 mm
   controls = new OrbitControls(camera, renderer.domElement);
-  const schleife = () => { controls.update(); renderer.render(scene, camera); requestAnimationFrame(schleife); };
-  schleife();
+  const loop = () => { controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); };
+  loop();
   new ResizeObserver(() => { camera.aspect = el.clientWidth / el.clientHeight; camera.updateProjectionMatrix(); renderer.setSize(el.clientWidth, el.clientHeight); }).observe(el);
 }
-const BETT_MITTE = 125; // Kobra S1: Bett 250 x 250 mm, Slicer-Koordinaten 0..250
-function zeigen(objekt, name, aufBett = false) {
+const BED_CENTRE = 125; // Kobra S1: bed 250 x 250 mm, slicer coordinates 0..250
+function show(object, name, onBed = false) {
   if (mesh) scene.remove(mesh);
-  mesh = objekt;
+  mesh = object;
   const box = new THREE.Box3().setFromObject(mesh);
   const g = box.getSize(new THREE.Vector3()); const m = box.getCenter(new THREE.Vector3());
-  // Hochgeladen: mittig aufs Raster. Wie gedruckt: echte Bettposition, Raster-Mitte = 125/125
-  if (aufBett) mesh.position.set(-BETT_MITTE, -BETT_MITTE, 0); else mesh.position.sub(new THREE.Vector3(m.x, m.y, box.min.z));
+  // Uploaded: centred on the grid. As printed: real bed position, grid centre = 125/125
+  if (onBed) mesh.position.set(-BED_CENTRE, -BED_CENTRE, 0); else mesh.position.sub(new THREE.Vector3(m.x, m.y, box.min.z));
   scene.add(mesh);
-  const mx = aufBett ? m.x - BETT_MITTE : 0; const my = aufBett ? m.y - BETT_MITTE : 0;
+  const mx = onBed ? m.x - BED_CENTRE : 0; const my = onBed ? m.y - BED_CENTRE : 0;
   const d = Math.max(g.x, g.y, g.z) * 2.2 || 100;
   camera.up.set(0, 0, 1); camera.position.set(mx + d, my - d, d * 0.8); controls.target.set(mx, my, g.z / 2);
-  // grobe Vorwarnung (ohne Drehung); verbindlich prueft der Server vor dem Slicen gegen den Bauraum aus dem Profil
-  const zuGross = !aufBett && Math.max(g.x, g.y, g.z) * (Number($('groesse').value) || 100) / 100 > 245;
-  $('ablage-text').textContent = `${name}${aufBett ? ' · wie gedruckt' : ''} · ${g.x.toFixed(0)} × ${g.y.toFixed(0)} × ${g.z.toFixed(0)} mm${zuGross ? ' · größer als das Bett, Verkleinern wird vor dem Slicen abgefragt' : ''}`;
+  // rough warning (without rotation); the server checks against the build volume from the profile before slicing
+  const tooLarge = !onBed && Math.max(g.x, g.y, g.z) * (Number($('scale').value) || 100) / 100 > 245;
+  dropSet(() => `${name}${onBed ? ' · ' + t('drop.asPrinted') : ''} · ${num(Math.round(g.x))} × ${num(Math.round(g.y))} × ${num(Math.round(g.z))} mm${tooLarge ? ' · ' + t('drop.tooLarge') : ''}`);
 }
-// Modellfarbe = Farbe des gewaehlten ACE-Fachs (sonst passt die Anzeige nicht zur Spule),
-// sonst Filamentfarbe des Auftrags, sonst Blau
-function modellFarbe(j) {
-  const fach = aceFaecher.find((a) => a.index === gewaehltesFach);
-  const sp = spulen.find((x) => x.fach === gewaehltesFach);
-  const f = (fach && fach.farbe) || (sp && sp.farbe) || (j && j.filamente && j.filamente[0] && j.filamente[0].farbe) || '';
+// Model colour = colour of the chosen ACE slot (otherwise the view does not match the spool),
+// otherwise the filament colour of the job, otherwise blue
+function modelColor(j) {
+  const slot = aceSlots.find((a) => a.index === chosenSlot);
+  const sp = spools.find((x) => x.slot === chosenSlot);
+  const f = (slot && slot.color) || (sp && sp.color) || (j && j.filaments && j.filaments[0] && j.filaments[0].color) || '';
   return /^#[0-9a-f]{6}$/i.test(f) ? f : '#3b82f6';
 }
-function farbeSetzen() {
+function colorApply() {
   if (!mesh) return;
-  // Hochgeladene 3MF mit Farbe je Teil: Kind i der Gruppe = Build-Eintrag i (3MFLoader legt sie in dieser Reihenfolge an)
-  if (mesh.userData.teile && mf && mf.art === 'teile' && !$('mehrfarb').hidden) {
-    mesh.children.forEach((kind, i) => {
-      const t = mf.teile[i]; const c = t ? fachFarbe(mfFach(t.id)) : modellFarbe(ansichtJob);
-      kind.traverse((k) => { if (k.isMesh) k.material.color.set(c); });
+  // Uploaded 3MF with a colour per part: child i of the group = build item i (3MFLoader creates them in this order)
+  if (mesh.userData.parts && mc && mc.kind === 'parts' && !$('mc').hidden) {
+    mesh.children.forEach((child, i) => {
+      const p = mc.parts[i]; const c = p ? slotColor(mcSlot(p.id)) : modelColor(viewJob);
+      child.traverse((k) => { if (k.isMesh) k.material.color.set(c); });
     });
     return;
   }
-  mesh.traverse((k) => { if (k.isMesh) k.material.color.set(modellFarbe(ansichtJob)); });
+  mesh.traverse((k) => { if (k.isMesh) k.material.color.set(modelColor(viewJob)); });
 }
-async function modellAnzeigen(daten, name, aufBett = false) {
-  ansichtAufbauen();
-  const mat = new THREE.MeshStandardMaterial({ color: modellFarbe(ansichtJob), roughness: 0.6, metalness: 0.05 });
-  const n = aufBett ? 'gedruckt.stl' : name.toLowerCase();
+async function modelShow(data, name, onBed = false) {
+  viewerBuild();
+  const mat = new THREE.MeshStandardMaterial({ color: modelColor(viewJob), roughness: 0.6, metalness: 0.05 });
+  const n = onBed ? 'printed.stl' : name.toLowerCase();
   try {
-    if (n.endsWith('.stl')) zeigen(new THREE.Mesh(new STLLoader().parse(daten), mat), name, aufBett);
+    if (n.endsWith('.stl')) show(new THREE.Mesh(new STLLoader().parse(data), mat), name, onBed);
     else if (n.endsWith('.3mf')) {
-      const gr = new ThreeMFLoader().parse(daten);
-      gr.children.forEach((kind) => { const m = mat.clone(); kind.traverse((k) => { if (k.isMesh) k.material = m; }); });
-      gr.userData.teile = true; zeigen(gr, name); farbeSetzen();
+      const gr = new ThreeMFLoader().parse(data);
+      gr.children.forEach((child) => { const m = mat.clone(); child.traverse((k) => { if (k.isMesh) k.material = m; }); });
+      gr.userData.parts = true; show(gr, name); colorApply();
     }
-    else $('ablage-text').textContent = `${name} (keine 3D-Vorschau für OBJ)`;
-  } catch { $('ablage-text').textContent = `${name} – Vorschau nicht möglich, Slicen geht trotzdem`; }
+    else dropSet(() => `${name} (${t('drop.noObjPreview')})`);
+  } catch { dropSet(() => `${name} – ${t('drop.previewFailed')}`); }
 }
 
-// Umschalter "Hochgeladen / Wie gedruckt": ansichtJob = Auftrag, dessen Lage gezeigt werden kann
-let ansichtJob = null;
-function ansichtWahlSetzen(wert) {
-  document.querySelectorAll('#ansicht-wahl .wahl').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.wert === wert)));
+// Switch "Uploaded / As printed": viewJob = job whose position can be shown
+let viewJob = null;
+function viewChoiceSet(value) {
+  document.querySelectorAll('#view-choice .choice').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.value === value)));
 }
-async function ansichtZeigen(wert) {
-  if (!ansichtJob) return;
-  ansichtWahlSetzen(wert);
-  const j = ansichtJob;
-  if (wert === 'gedruckt') {
-    const r = await fetch(`/api/jobs/${j.job}/gedruckt`);
-    if (r.ok) { if (ansichtJob === j) modellAnzeigen(await r.arrayBuffer(), j.modell, true); return; }
-    ansichtWahlSetzen('hochgeladen'); $('ablage-text').textContent = `${j.modell} – Lage nach dem Slicen nicht lesbar, zeige das hochgeladene Modell`;
+async function viewShow(value) {
+  if (!viewJob) return;
+  viewChoiceSet(value);
+  const j = viewJob;
+  if (value === 'printed') {
+    const r = await fetch(`/api/jobs/${j.job}/printed`);
+    if (r.ok) { if (viewJob === j) modelShow(await r.arrayBuffer(), j.model, true); return; }
+    viewChoiceSet('uploaded'); dropSet(() => `${j.model} – ${t('drop.printedUnreadable')}`);
   }
-  if (wert === 'hochgeladen' && datei && datei.name === j.modell && aktJob === j) { modellAnzeigen(await datei.arrayBuffer(), datei.name); return; }
-  const r = await fetch(`/api/jobs/${j.job}/modell`); if (r.ok && ansichtJob === j) modellAnzeigen(await r.arrayBuffer(), j.modell);
+  if (value === 'uploaded' && file && file.name === j.model && curJob === j) { modelShow(await file.arrayBuffer(), file.name); return; }
+  const r = await fetch(`/api/jobs/${j.job}/model`); if (r.ok && viewJob === j) modelShow(await r.arrayBuffer(), j.model);
 }
-function ansichtFuerJob(j) {
-  ansichtJob = j; $('ansicht-wahl').hidden = false; $('ansicht-hinweis').hidden = false;
-  return ansichtZeigen('gedruckt');
+function viewForJob(j) {
+  viewJob = j; $('view-choice').hidden = false; $('view-note').hidden = false;
+  return viewShow('printed');
 }
-document.querySelectorAll('#ansicht-wahl .wahl').forEach((b) => { b.onclick = () => ansichtZeigen(b.dataset.wert); });
+document.querySelectorAll('#view-choice .choice').forEach((b) => { b.onclick = () => viewShow(b.dataset.value); });
 
-function verkleinertText(v) {
-  const m = v.masse_mm.map((x) => Math.round(x)).join(' × ');
-  return `Zu groß für das Bett (${m} mm bei ${v.von} %, Bauraum ${v.bauraum_mm.join(' × ')} mm): automatisch auf ${v.auf} % verkleinert.`;
+const sizeText = (v) => v.size_mm.map((x) => num(Math.round(x))).join(' × ');
+function scaledDownText(v) {
+  return t('slice.scaledDown', { size: sizeText(v), from: num(v.from), volume: v.build_volume_mm.map((x) => num(x)).join(' × '), to: num(v.to) });
 }
 
-// --- Empfehlung aus einer 3MF ---
-// Liest Metadata/project_settings.config (BambuStudio/Orca/Slicer Next) im Browser und sucht die passende S1-Stufe.
+// --- Recommendation from a 3MF ---
+// Reads Metadata/project_settings.config (BambuStudio/Orca/Slicer Next) in the browser and looks for the matching S1 level.
 function rgb(hex) { const m = /^#?([0-9a-f]{6})/i.exec(hex || ''); if (!m) return null; const n = parseInt(m[1], 16); return [n >> 16, (n >> 8) & 255, n & 255]; }
-function dateiEmpfehlung(daten) {
+function fileRecommendation(data) {
   let ps;
   try {
-    const z = unzipSync(new Uint8Array(daten), { filter: (f) => f.name === 'Metadata/project_settings.config' });
-    const roh = z['Metadata/project_settings.config']; if (!roh) return null;
-    ps = JSON.parse(strFromU8(roh));
+    const z = unzipSync(new Uint8Array(data), { filter: (f) => f.name === 'Metadata/project_settings.config' });
+    const raw = z['Metadata/project_settings.config']; if (!raw) return null;
+    ps = JSON.parse(strFromU8(raw));
   } catch { return null; }
-  const erst = (v) => (Array.isArray(v) ? v[0] : v);
+  const first = (v) => (Array.isArray(v) ? v[0] : v);
   const lh = parseFloat(ps.layer_height); const hq = /high quality/i.test(ps.print_settings_id || '');
-  const stufen = (optionen?.qualitaet || []).map((q) => ({ q, lh: parseFloat(q.name), hq: /high quality/i.test(q.name) }));
-  let stufe = null;
+  const levels = (options?.quality || []).map((q) => ({ q, lh: parseFloat(q.name), hq: /high quality/i.test(q.name) }));
+  let level = null;
   if (lh) {
-    const gleich = stufen.filter((s) => Math.abs(s.lh - lh) < 0.001);
-    stufe = gleich.find((s) => s.hq === hq) || gleich.find((s) => !s.hq) || gleich[0]
-      || stufen.filter((s) => !s.hq).sort((a, b) => Math.abs(a.lh - lh) - Math.abs(b.lh - lh))[0] || null;
+    const same = levels.filter((s) => Math.abs(s.lh - lh) < 0.001);
+    level = same.find((s) => s.hq === hq) || same.find((s) => !s.hq) || same[0]
+      || levels.filter((s) => !s.hq).sort((a, b) => Math.abs(a.lh - lh) - Math.abs(b.lh - lh))[0] || null;
   }
-  // Fach mit der naechsten Farbe zur Filamentfarbe des Erstellers
-  const ziel = rgb(erst(ps.filament_colour)); let fach = null;
-  if (ziel) {
+  // slot with the colour closest to the creator's filament colour
+  const target = rgb(first(ps.filament_colour)); let slot = null;
+  if (target) {
     let best = Infinity;
-    aceFaecher.forEach((a) => { const c = rgb(a.farbe); if (!c) return; const d = c.reduce((s, v, i) => s + (v - ziel[i]) ** 2, 0); if (d < best) { best = d; fach = a; } });
+    aceSlots.forEach((a) => { const c = rgb(a.color); if (!c) return; const d = c.reduce((s, v, i) => s + (v - target[i]) ** 2, 0); if (d < best) { best = d; slot = a; } });
   }
-  return { stufe, lh, hq, profil: ps.print_settings_id || '', stuetzen: String(ps.enable_support) === '1', stuetzenTyp: ps.support_type || '',
-           rand: ps.brim_type || '', randBreite: parseFloat(ps.brim_width) || 0, filament: erst(ps.filament_type) || '', farbe: erst(ps.filament_colour) || '', fach };
+  return { level, lh, hq, profile: ps.print_settings_id || '', supports: String(ps.enable_support) === '1', supportsType: ps.support_type || '',
+           brim: ps.brim_type || '', brimWidth: parseFloat(ps.brim_width) || 0, filament: first(ps.filament_type) || '', color: first(ps.filament_colour) || '', slot };
 }
-function empfehlungZeigen(e) {
-  const box = $('empfehlung'); box.hidden = !e; if (!e) return;
-  const zeilen = [];
-  zeilen.push(`Der Ersteller druckte mit „${e.profil.split(' @')[0] || '?'}“${/@/.test(e.profil) ? ' (' + e.profil.split('@')[1].replace(/ 0\.\d nozzle.*$/, '').trim() + ')' : ''}, ${e.filament || 'Filament ?'}${e.farbe ? ' ' + e.farbe : ''}, ${e.stuetzen ? 'mit Stützen (' + e.stuetzenTyp + ')' : 'ohne Stützen'}${e.randBreite ? ', Rand ' + e.randBreite + ' mm' : ''}.`);
-  const vorschlag = [];
-  if (e.stufe) vorschlag.push(`Qualität „${e.stufe.q.name}“` + (e.hq && !e.stufe.hq ? ' (diese Schichthöhe gibt es für den S1 nur als Standard)' : ''));
-  if (e.fach) vorschlag.push(`${fachName(e.fach.index)} (${e.fach.typ || '?'}, Farbe am nächsten an ${e.farbe})`);
-  // Stuetzen wie beim Ersteller (1.8.0): tree* -> Baum, sonst Normal; ohne Stuetzen -> aus
-  const stuetzen = e.stuetzen ? (/^tree/i.test(e.stuetzenTyp) ? 'baum' : 'normal') : 'aus';
-  vorschlag.push(STUETZEN_NAME[stuetzen]);
-  if (vorschlag.length) zeilen.push('Empfehlung: ' + vorschlag.join(', ') + '.');
-  if (e.stuetzen && /manual/i.test(e.stuetzenTyp)) zeilen.push('Hinweis: Der Ersteller hat Stützen von Hand gesetzt. Die App setzt sie automatisch überall, wo der Slicer sie braucht.');
-  if (e.randBreite > 5) zeilen.push(`Rand: Das S1-Profil setzt automatisch einen Rand von 5 mm, nicht ${e.randBreite} mm.`);
-  $('empfehlung-text').textContent = zeilen.join(' ');
-  const k = $('empfehlung-uebernehmen'); k.hidden = !vorschlag.length;
-  k.onclick = () => { if (e.stufe) waehlen('qualitaet', e.stufe.q.id); if (e.fach) fachWaehlen(e.fach.index); stuetzenSetzen(stuetzen); k.textContent = 'Übernommen'; k.disabled = true; };
-  k.textContent = 'Übernehmen'; k.disabled = false;
+let lastRec = null;
+function recommendationShow(e, keepApplied = false) {
+  lastRec = e;
+  const box = $('rec'); box.hidden = !e; if (!e) return;
+  const lines = [];
+  lines.push(t('rec.creator', {
+    profile: e.profile.split(' @')[0] || '?',
+    printer: /@/.test(e.profile) ? ' (' + e.profile.split('@')[1].replace(/ 0\.\d nozzle.*$/, '').trim() + ')' : '',
+    filament: e.filament || t('rec.filamentUnknown'), color: e.color ? ' ' + e.color : '',
+    supports: e.supports ? t('rec.withSupports', { type: e.supportsType }) : t('rec.withoutSupports'),
+    brim: e.brimWidth ? t('rec.brim', { mm: num(e.brimWidth) }) : '' }));
+  const proposal = [];
+  if (e.level) proposal.push(t('rec.quality', { name: e.level.q.name }) + (e.hq && !e.level.hq ? t('rec.onlyStandard') : ''));
+  if (e.slot) proposal.push(t('rec.slot', { slot: slotName(e.slot.index), type: e.slot.type || '?', color: e.color }));
+  // Supports as the creator had them (1.8.0): tree* -> tree, otherwise normal; without supports -> off
+  const supports = e.supports ? (/^tree/i.test(e.supportsType) ? 'tree' : 'normal') : 'off';
+  proposal.push(supportsName(supports));
+  if (proposal.length) lines.push(t('rec.proposal', { list: proposal.join(', ') }));
+  if (e.supports && /manual/i.test(e.supportsType)) lines.push(t('rec.manualSupports'));
+  if (e.brimWidth > 5) lines.push(t('rec.brimNote', { mm: num(e.brimWidth) }));
+  $('rec-text').textContent = lines.join(' ');
+  const k = $('rec-apply'); k.hidden = !proposal.length;
+  const applied = keepApplied && k.disabled;
+  k.onclick = () => { if (e.level) choose('quality', e.level.q.id); if (e.slot) slotChoose(e.slot.index); supportsSet(supports); k.textContent = t('rec.applied'); k.disabled = true; };
+  k.textContent = applied ? t('rec.applied') : t('rec.apply'); k.disabled = applied;
 }
 
-// --- Mehrfarbig (1.10.0) ---
-// art "teile": 3MF mit mehreren Teilen, je Teil ein ACE-Fach (Standard: das oben gewaehlte). art "datei": die 3MF bringt
-// eigene Farben mit (bemalt oder Teile mit eigenem Filament), je Farbe das aehnlichste Fach. Sonst einfarbig wie bisher.
-let mf = null;
-function dateiTeile(daten) {
+// --- Multi-colour (1.10.0) ---
+// kind "parts": 3MF with several parts, one ACE slot per part (default: the slot chosen above). kind "file": the 3MF brings
+// its own colours (painted or parts with their own filament), the most similar slot per colour. Otherwise single colour as before.
+let mc = null;
+function fileParts(data) {
   let z;
   try {
-    z = unzipSync(new Uint8Array(daten), { filter: (f) => /^3D\/.+\.model$/i.test(f.name) || f.name === 'Metadata/model_settings.config' || f.name === 'Metadata/project_settings.config' });
+    z = unzipSync(new Uint8Array(data), { filter: (f) => /^3D\/.+\.model$/i.test(f.name) || f.name === 'Metadata/model_settings.config' || f.name === 'Metadata/project_settings.config' });
   } catch { return null; }
-  const haupt = z['3D/3dmodel.model']; if (!haupt) return null;
-  const text = strFromU8(haupt);
-  const objNamen = {};
+  const main = z['3D/3dmodel.model']; if (!main) return null;
+  const text = strFromU8(main);
+  const objNames = {};
   for (const m of text.matchAll(/<object\s[^>]*>/g)) {
     const id = /\sid="(\d+)"/.exec(m[0]); const n = /\sname="([^"]*)"/.exec(m[0]);
-    if (id && n) objNamen[id[1]] = n[1];
+    if (id && n) objNames[id[1]] = n[1];
   }
   const items = [...text.matchAll(/<item\s[^>]*objectid="(\d+)"/g)].map((m) => m[1]);
-  const bemalt = Object.keys(z).some((n) => n.endsWith('.model') && /(paint_color|mmu_segmentation)="/.test(strFromU8(z[n])));
-  const namen = {}; const benutzt = new Set();
+  const painted = Object.keys(z).some((n) => n.endsWith('.model') && /(paint_color|mmu_segmentation)="/.test(strFromU8(z[n])));
+  const names = {}; const used = new Set();
   if (z['Metadata/model_settings.config']) {
     try {
       const doc = new DOMParser().parseFromString(strFromU8(z['Metadata/model_settings.config']), 'application/xml');
       doc.querySelectorAll('object').forEach((o) => {
-        o.querySelectorAll(':scope > metadata').forEach((md) => { if (md.getAttribute('key') === 'name') namen[o.getAttribute('id')] = md.getAttribute('value'); });
-        o.querySelectorAll('metadata[key="extruder"]').forEach((md) => benutzt.add(Number(md.getAttribute('value')) || 1));
+        o.querySelectorAll(':scope > metadata').forEach((md) => { if (md.getAttribute('key') === 'name') names[o.getAttribute('id')] = md.getAttribute('value'); });
+        o.querySelectorAll('metadata[key="extruder"]').forEach((md) => used.add(Number(md.getAttribute('value')) || 1));
       });
-    } catch { /* ohne Namen */ }
+    } catch { /* without names */ }
   }
-  let farben = [];
-  try { const ps = JSON.parse(strFromU8(z['Metadata/project_settings.config'])); farben = Array.isArray(ps.filament_colour) ? ps.filament_colour : []; } catch { /* keine */ }
-  if (bemalt) farben.forEach((_, i) => benutzt.add(i + 1));
-  if (!benutzt.size) benutzt.add(1);
-  const teile = items.map((id, i) => ({ id, name: namen[id] || objNamen[id] || `Teil ${i + 1}` }));
-  if (farben.length > 1 && benutzt.size > 1) {
-    return { art: 'datei', teile, farben, benutzt: [...benutzt].filter((i) => i <= farben.length).sort((a, b) => a - b), bemalt, wahl: {} };
+  let colors = [];
+  try { const ps = JSON.parse(strFromU8(z['Metadata/project_settings.config'])); colors = Array.isArray(ps.filament_colour) ? ps.filament_colour : []; } catch { /* none */ }
+  if (painted) colors.forEach((_, i) => used.add(i + 1));
+  if (!used.size) used.add(1);
+  const parts = items.map((id, i) => ({ id, name: names[id] || objNames[id] || '', nr: i + 1 }));
+  if (colors.length > 1 && used.size > 1) {
+    return { kind: 'file', parts, colors, used: [...used].filter((i) => i <= colors.length).sort((a, b) => a - b), painted, choice: {} };
   }
-  return teile.length > 1 ? { art: 'teile', teile, wahl: {} } : null;
+  return parts.length > 1 ? { kind: 'parts', parts, choice: {} } : null;
 }
-function naechstesFach(hex) {
-  const ziel = rgb(hex); if (!ziel) return null; let best = Infinity; let fach = null;
-  spulen.filter((sp) => sp.belegt).forEach((sp) => { const c = rgb(sp.farbe); if (!c) return; const d = c.reduce((s, v, i) => s + (v - ziel[i]) ** 2, 0); if (d < best) { best = d; fach = sp.fach; } });
-  return fach;
+const partName = (p) => p.name || t('mc.part', { n: p.nr });
+function nearestSlot(hex) {
+  const target = rgb(hex); if (!target) return null; let best = Infinity; let slot = null;
+  spools.filter((sp) => sp.occupied).forEach((sp) => { const c = rgb(sp.color); if (!c) return; const d = c.reduce((s, v, i) => s + (v - target[i]) ** 2, 0); if (d < best) { best = d; slot = sp.slot; } });
+  return slot;
 }
-function fachFarbe(fach) {
-  const sp = spulen.find((x) => x.fach === fach); const a = aceFaecher.find((x) => x.index === fach);
-  const f = (sp && sp.farbe) || (a && a.farbe) || ''; return /^#[0-9a-f]{6}$/i.test(f) ? f.toUpperCase() : '#808080';
+function slotColor(slot) {
+  const sp = spools.find((x) => x.slot === slot); const a = aceSlots.find((x) => x.index === slot);
+  const f = (sp && sp.color) || (a && a.color) || ''; return /^#[0-9a-f]{6}$/i.test(f) ? f.toUpperCase() : '#808080';
 }
-function fachMaterial(fach) {
-  const sp = spulen.find((x) => x.fach === fach);
-  const m = sp && sp.material && optionen && optionen.material.find((x) => x.name.replace(/^Anycubic /, '').split(' @')[0].toUpperCase() === sp.material.toUpperCase() && /^Anycubic /.test(x.name));
-  return m ? m.id : auswahl.material;
+function slotMaterial(slot) {
+  const sp = spools.find((x) => x.slot === slot);
+  const m = sp && sp.material && options && options.material.find((x) => x.name.replace(/^Anycubic /, '').split(' @')[0].toUpperCase() === sp.material.toUpperCase() && /^Anycubic /.test(x.name));
+  return m ? m.id : selection.material;
 }
-// Fach je Schluessel (Teil-ID bzw. Filamentnummer der Datei); ohne eigene Wahl: Datei -> aehnlichstes Fach, Teil -> oben gewaehltes
-function mfFach(k) {
-  if (mf.wahl[k] !== undefined) return mf.wahl[k];
-  if (mf.art === 'datei') { const f = naechstesFach(mf.farben[k - 1]); if (f !== null) return f; }
-  return gewaehltesFach;
+// Slot per key (part id or filament number of the file); without an own choice: file -> most similar slot, part -> slot chosen above
+function mcSlot(k) {
+  if (mc.choice[k] !== undefined) return mc.choice[k];
+  if (mc.kind === 'file') { const f = nearestSlot(mc.colors[k - 1]); if (f !== null) return f; }
+  return chosenSlot;
 }
-function mfFaecherBenutzt() {
-  return [...new Set(mf.art === 'teile' ? mf.teile.map((t) => mfFach(t.id)) : mf.benutzt.map((k) => mfFach(k)))].filter((f) => f !== null);
+function mcSlotsUsed() {
+  return [...new Set(mc.kind === 'parts' ? mc.parts.map((p) => mcSlot(p.id)) : mc.used.map((k) => mcSlot(k)))].filter((f) => f !== null);
 }
-function mehrfarbZeichnen() {
-  const box = $('mehrfarb'); const belegt = spulen.filter((sp) => sp.belegt);
-  box.hidden = !mf || !belegt.length || gewaehltesFach === null; if (box.hidden) return;
-  const ziel = $('mehrfarb-zeilen'); ziel.textContent = '';
-  const schluessel = mf.art === 'teile' ? mf.teile.map((t) => ({ k: t.id, name: t.name })) : mf.benutzt.map((k) => ({ k, name: `Farbe ${k} der Datei`, farbe: mf.farben[k - 1] }));
-  $('mehrfarb-titel').textContent = mf.art === 'teile' ? 'Farbe je Teil' : 'Farben aus der Datei';
-  schluessel.forEach(({ k, name, farbe }) => {
-    const z = document.createElement('div'); z.className = 'zeile mf-zeile';
-    const l = document.createElement('span'); l.className = 'mf-name';
-    if (farbe) l.append(farbfleck(farbe), ' ');
+function multicolorDraw() {
+  const box = $('mc'); const occupied = spools.filter((sp) => sp.occupied);
+  box.hidden = !mc || !occupied.length || chosenSlot === null; if (box.hidden) return;
+  const target = $('mc-rows'); target.textContent = '';
+  const keys = mc.kind === 'parts' ? mc.parts.map((p) => ({ k: p.id, name: partName(p) })) : mc.used.map((k) => ({ k, name: t('mc.fileColor', { n: k }), color: mc.colors[k - 1] }));
+  $('mc-title').textContent = mc.kind === 'parts' ? t('mc.titleParts') : t('mc.titleFile');
+  keys.forEach(({ k, name, color }) => {
+    const z = document.createElement('div'); z.className = 'row mc-row';
+    const l = document.createElement('span'); l.className = 'mc-name';
+    if (color) l.append(swatch(color), ' ');
     l.append(name);
-    const g = document.createElement('div'); g.className = 'knoepfe'; g.setAttribute('role', 'radiogroup'); g.setAttribute('aria-label', `Fach für ${name}`);
-    const akt = mfFach(k);
-    belegt.forEach((sp) => {
-      const b = document.createElement('button'); b.type = 'button'; b.className = 'wahl fach klein'; b.setAttribute('role', 'radio');
-      b.setAttribute('aria-checked', String(sp.fach === akt)); b.setAttribute('aria-label', `${fachKurz(sp.fach)} (${fachName(sp.fach)}) für ${name}, ${sp.material}`);
-      b.append(farbfleck(sp.farbe), fachKurz(sp.fach));
-      b.onclick = () => { mf.wahl[k] = sp.fach; mehrfarbZeichnen(); farbeSetzen(); };
+    const g = document.createElement('div'); g.className = 'buttons'; g.setAttribute('role', 'radiogroup'); g.setAttribute('aria-label', t('mc.slotFor', { name }));
+    const cur = mcSlot(k);
+    occupied.forEach((sp) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'choice slot small'; b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', String(sp.slot === cur)); b.setAttribute('aria-label', t('mc.slotButton', { short: slotShort(sp.slot), slot: slotName(sp.slot), name, material: sp.material }));
+      b.append(swatch(sp.color), slotShort(sp.slot));
+      b.onclick = () => { mc.choice[k] = sp.slot; multicolorDraw(); colorApply(); };
       g.appendChild(b);
     });
-    z.append(l, g); ziel.appendChild(z);
+    z.append(l, g); target.appendChild(z);
   });
-  const n = mfFaecherBenutzt().length;
-  $('mehrfarb-text').textContent = mf.art === 'teile'
-    ? (n > 1 ? `${n} Farben. Der Drucker wechselt in jeder Schicht, in der Teile verschiedener Farben liegen, die Farbe und spült dabei Filament aus. Das kostet Zeit und Material; beides steht nach dem Slicen im Ergebnis.`
-      : 'Ohne Änderung druckt alles aus dem oben gewählten Fach. Ein Teil antippen, um es aus einem anderen Fach zu drucken.')
-    : `Die Datei bringt ${mf.farben.length} Farben mit${mf.bemalt ? ' (bemalt)' : ''}. Jeder Farbe ist das Fach mit der ähnlichsten Spulenfarbe zugeordnet; zum Ändern antippen. Jeder Farbwechsel spült Filament aus, Zeit und Material stehen nach dem Slicen im Ergebnis.`;
-  $('mehrfarb-einfarbig').hidden = !Object.keys(mf.wahl).length;
+  const n = mcSlotsUsed().length;
+  $('mc-text').textContent = mc.kind === 'parts'
+    ? (n > 1 ? t('mc.partsMany', { n }) : t('mc.partsOne'))
+    : t(mc.painted ? 'mc.filePainted' : 'mc.file', { n: mc.colors.length });
+  $('mc-single').hidden = !Object.keys(mc.choice).length;
 }
-$('mehrfarb-einfarbig').onclick = () => { if (mf) { mf.wahl = {}; mehrfarbZeichnen(); farbeSetzen(); } };
-// Formularfelder fuer /api/slicen; null = einfarbig wie bisher
-function mfFormular() {
-  if (!mf || $('mehrfarb').hidden) return null;
-  if (mf.art === 'teile') {
-    const faecher = mfFaecherBenutzt(); if (faecher.length < 2) return null;
-    const teile = {}; mf.teile.forEach((t) => { teile[t.id] = faecher.indexOf(mfFach(t.id)) + 1; });
-    return { filamente: faecher.map((f) => ({ fach: f, material: fachMaterial(f), farbe: fachFarbe(f) })), teile };
+$('mc-single').onclick = () => { if (mc) { mc.choice = {}; multicolorDraw(); colorApply(); } };
+// Form fields for /api/slice; null = single colour as before
+function mcForm() {
+  if (!mc || $('mc').hidden) return null;
+  if (mc.kind === 'parts') {
+    const slots = mcSlotsUsed(); if (slots.length < 2) return null;
+    const parts = {}; mc.parts.forEach((p) => { parts[p.id] = slots.indexOf(mcSlot(p.id)) + 1; });
+    return { filaments: slots.map((f) => ({ slot: f, material: slotMaterial(f), color: slotColor(f) })), parts };
   }
-  return { filamente: mf.farben.map((_, i) => { const f = mfFach(i + 1); return { fach: f, material: fachMaterial(f), farbe: fachFarbe(f) }; }), teile: null };
+  return { filaments: mc.colors.map((_, i) => { const f = mcSlot(i + 1); return { slot: f, material: slotMaterial(f), color: slotColor(f) }; }), parts: null };
 }
 
-function pruefen() { $('slicen').disabled = !(datei && auswahl.qualitaet && auswahl.material); }
+function check() { $('slice').disabled = !(file && selection.quality && selection.material); }
 
-$('datei').addEventListener('change', async (e) => {
-  datei = e.target.files[0] || null; $('ergebnis').hidden = true; $('druckdialog').hidden = true;
-  ansichtJob = null; $('ansicht-wahl').hidden = true; $('ansicht-hinweis').hidden = true; empfehlungZeigen(null); mf = null;
-  if (datei) {
-    const daten = await datei.arrayBuffer();
-    if (datei.name.toLowerCase().endsWith('.3mf')) { mf = dateiTeile(daten); empfehlungZeigen(dateiEmpfehlung(daten)); }
-    modellAnzeigen(daten, datei.name);
+$('file').addEventListener('change', async (e) => {
+  file = e.target.files[0] || null; $('result').hidden = true; $('print-dialog').hidden = true;
+  viewJob = null; $('view-choice').hidden = true; $('view-note').hidden = true; recommendationShow(null); mc = null;
+  if (file) {
+    const data = await file.arrayBuffer();
+    if (file.name.toLowerCase().endsWith('.3mf')) { mc = fileParts(data); recommendationShow(fileRecommendation(data)); }
+    modelShow(data, file.name);
   }
-  mehrfarbZeichnen();
-  pruefen();
+  multicolorDraw();
+  check();
 });
-const ablage = $('ablage');
-ablage.addEventListener('dragover', (e) => { e.preventDefault(); ablage.classList.add('ueber'); });
-ablage.addEventListener('dragleave', () => ablage.classList.remove('ueber'));
-ablage.addEventListener('drop', (e) => {
-  e.preventDefault(); ablage.classList.remove('ueber');
-  if (e.dataTransfer.files[0]) { $('datei').files = e.dataTransfer.files; $('datei').dispatchEvent(new Event('change')); }
+const drop = $('drop');
+drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('dragover'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));
+drop.addEventListener('drop', (e) => {
+  e.preventDefault(); drop.classList.remove('dragover');
+  if (e.dataTransfer.files[0]) { $('file').files = e.dataTransfer.files; $('file').dispatchEvent(new Event('change')); }
 });
 
-// --- Slicen ---
-function ergebnisZeigen(j) {
-  zurStartseite('ergebnis');   // nach dem Slicen: Fokus auf das Ergebnis
-  aktJob = j;
-  $('w-zeit').textContent = j.werte.druckzeit || '–';
-  $('w-filament').textContent = j.werte.filament_g ? `${j.werte.filament_g} g` : '–';
-  $('w-schichten').textContent = j.werte.schichten || '–';
-  const wechsel = Number(j.werte.farbwechsel || 0);
-  $('w-wechsel-feld').hidden = !wechsel; $('w-wechsel').textContent = wechsel ? String(wechsel) : '–';
-  $('w-farben').hidden = !(j.farben && j.farben.length > 1);
-  if (j.farben && j.farben.length > 1) {
-    const g = (j.filamente || []).map((f) => `${fachName((j.farben[f.index] || {}).fach)}: ${Math.round(Number(f.gramm) || 0)} g`).join(' · ');
-    $('w-farben').textContent = `${j.farben.length} Farben${g ? ' · ' + g : ''}. Die Gramm enthalten das beim Farbwechsel ausgespülte Filament.`;
+// --- Slicing ---
+function resultFill(j) {
+  const v = j.values || {};
+  $('r-time').textContent = v.print_time || '–';
+  $('r-filament').textContent = v.filament_g ? t('unit.grams', { g: num(Number(v.filament_g), 2) }) : '–';
+  $('r-layers').textContent = v.layers ? num(Number(v.layers)) : '–';
+  const changes = Number(v.color_changes || 0);
+  $('r-changes-box').hidden = !changes; $('r-changes').textContent = changes ? num(changes) : '–';
+  $('r-colors').hidden = !(j.colors && j.colors.length > 1);
+  if (j.colors && j.colors.length > 1) {
+    const g = (j.filaments || []).map((f) => `${slotName((j.colors[f.index] || {}).slot)}: ${grams(f.grams)}`).join(' · ');
+    $('r-colors').textContent = t('result.colors', { n: j.colors.length, list: g ? ' · ' + g : '' });
   }
-  $('herunterladen').href = `/api/jobs/${j.job}/datei`;
-  $('ergebnis').hidden = false; $('ergebnis').classList.remove('auftauchen'); void $('ergebnis').offsetWidth; $('ergebnis').classList.add('auftauchen');
+  $('download').href = `/api/jobs/${j.job}/file`;
 }
-$('slicen').addEventListener('click', async () => {
+function resultShow(j) {
+  toStartPage('result');   // after slicing: focus on the result
+  curJob = j;
+  resultFill(j);
+  $('result').hidden = false; $('result').classList.remove('appear'); void $('result').offsetWidth; $('result').classList.add('appear');
+}
+$('slice').addEventListener('click', async () => {
   const fd = new FormData();
-  fd.append('datei', datei); fd.append('qualitaet', auswahl.qualitaet); fd.append('material', auswahl.material);
-  fd.append('groesse', $('groesse').value); fd.append('drehung', auswahl.drehung); fd.append('kopien', $('kopien').value); fd.append('stuetzen', auswahl.stuetzen);
-  const farben = mfFormular();
-  if (farben) { fd.append('filamente', JSON.stringify(farben.filamente)); if (farben.teile) fd.append('teile', JSON.stringify(farben.teile)); }
-  $('slicen').disabled = true; $('ergebnis').hidden = true; $('slice-balken').hidden = false;
-  $('status').textContent = 'Wird geslict … je nach Modell einige Sekunden bis Minuten.';
+  fd.append('file', file); fd.append('quality', selection.quality); fd.append('material', selection.material);
+  fd.append('scale', $('scale').value); fd.append('rotation', selection.rotation); fd.append('copies', $('copies').value); fd.append('supports', selection.supports);
+  const colors = mcForm();
+  if (colors) { fd.append('filaments', JSON.stringify(colors.filaments)); if (colors.parts) fd.append('parts', JSON.stringify(colors.parts)); }
+  $('slice').disabled = true; $('result').hidden = true; $('slice-bar').hidden = false;
+  $('status').textContent = t('slice.running');
   try {
     let j;
-    try { j = await api('/api/slicen', { method: 'POST', body: fd }); } catch (e) {
-      const zg = e.daten && e.daten.zu_gross; if (!zg) throw e;
-      const m = zg.masse_mm.map((x) => Math.round(x)).join(' × ');
-      // Verkleinern nur nach Bestaetigung; sonst wird nicht geslict und es gibt nichts zu drucken
-      if (!confirm(`Das Modell ist zu groß für das Bett (${m} mm bei ${zg.von} %, Bauraum ${zg.bauraum_mm.join(' × ')} mm).\n\nAuf ${zg.auf} % verkleinern und slicen?`)) {
-        $('status').textContent = 'Nicht geslict: Das Modell ist größer als das Bett. Größe kleiner stellen oder das Verkleinern bestätigen.';
+    try { j = await api('/api/slice', { method: 'POST', body: fd }); } catch (e) {
+      const tl = e.data && e.data.too_large; if (!tl) throw e;
+      // Scale down only after confirmation; otherwise nothing is sliced and there is nothing to print
+      if (!confirm(t('slice.tooLargeConfirm', { size: sizeText(tl), from: num(tl.from), volume: tl.build_volume_mm.map((x) => num(x)).join(' × '), to: num(tl.to) }))) {
+        $('status').textContent = t('slice.notSliced');
         return;
       }
-      fd.set('verkleinern', '1'); $('status').textContent = `Wird auf ${zg.auf} % verkleinert und geslict …`;
-      j = await api('/api/slicen', { method: 'POST', body: fd });
+      fd.set('allow_shrink', '1'); $('status').textContent = t('slice.shrinking', { to: num(tl.to) });
+      j = await api('/api/slice', { method: 'POST', body: fd });
     }
-    $('status').textContent = `Fertig in ${j.dauer_s} s.` + (j.verkleinert ? ` ${verkleinertText(j.verkleinert)}` : '');
-    ergebnisZeigen(j); verlaufLaden(); ansichtFuerJob(j);
-  } catch (e) { $('status').textContent = `Fehler: ${e.message}`; } finally { $('slice-balken').hidden = true; pruefen(); }
+    $('status').textContent = t('slice.done', { s: num(j.duration_s, 1) }) + (j.scaled_down ? ` ${scaledDownText(j.scaled_down)}` : '');
+    resultShow(j); historyLoad(); viewForJob(j);
+  } catch (e) { $('status').textContent = t('common.error', { msg: e.message }); } finally { $('slice-bar').hidden = true; check(); }
 });
 
-// --- Druckdialog ---
-function druckDialog(j) {
-  aktJob = j;
-  $('druckdialog').dataset.drucker = druckerId;
-  $('druckdialog').dataset.faecher = faecherKey();
-  $('druckdialog').hidden = false; $('dd-bett').checked = false; $('dd-status').textContent = '';
-  ['dd-nivellieren', 'dd-vibration', 'dd-fluss'].forEach((id) => { $(id).checked = false; }); kalibText(); $('k-kalib').open = false;
-  $('dd-job').textContent = `${j.modell} · ${j.werte.druckzeit || ''} · ${j.werte.filament_g ? j.werte.filament_g + ' g' : ''}`;
-  zurStartseite('dd-titel');   // "Nachdrucken" im Verlauf
-  $('dd-drucker-zeile').hidden = druckerListe.length < 2;
-  const sel = $('dd-drucker'); sel.textContent = '';
-  druckerListe.forEach((d) => sel.add(new Option(d.name, d.id, false, d.id === druckerId)));
-  const ziel = $('dd-ace'); ziel.textContent = '';
-  if (aceFaecher.length && (j.filamente || []).length) {
-    const h = document.createElement('h3'); h.textContent = 'ACE-Fächer'; ziel.appendChild(h);
-    (j.filamente || []).forEach((f) => {
-      const z = document.createElement('div'); z.className = 'zeile';
-      const fl = document.createElement('span'); fl.className = 'farbe'; fl.style.background = f.farbe; fl.title = f.farbe;
-      const l = document.createElement('label'); l.textContent = `Filament ${f.index + 1} (${f.typ})`;
-      const s = document.createElement('select'); s.dataset.index = f.index; s.className = 'ace-wahl';
-      s.add(new Option('ohne ACE', ''));
-      aceFaecher.forEach((a) => s.add(new Option(`${fachName(a.index)}: ${a.typ || '?'} ${a.farbe || ''}`, a.index)));
-      const passend = aceFaecher.find((a) => (a.typ || '').toUpperCase() === (f.typ || '').toUpperCase());
-      const einzeln = (j.filamente || []).length === 1;
-      const geplant = j.farben && j.farben[f.index] ? j.farben[f.index].fach : null;
-      if (geplant !== null && aceFaecher.some((a) => a.index === geplant)) s.value = geplant; // beim Slicen je Farbe gewaehltes Fach (1.10.0)
-      else if (einzeln && gewaehltesFach !== null && aceFaecher.some((a) => a.index === gewaehltesFach)) s.value = gewaehltesFach;
-      else if (passend) s.value = passend.index;
-      const w = document.createElement('span'); w.className = 'warnung';
-      const restPruefen = () => {
-        const sp = spulen.find((x) => x.fach === Number(s.value)); const bedarf = Number(f.gramm || (einzeln ? j.werte.filament_g : 0));
-        w.textContent = sp && sp.rest_g !== undefined && bedarf && sp.rest_g < bedarf ? `Nur noch ${Math.round(sp.rest_g)} g, benötigt ${Math.round(bedarf)} g` : '';
+// --- Print dialog ---
+// keep=true (language change): leave the check boxes as they are, do not scroll
+function printDialog(j, keep = false) {
+  curJob = j;
+  const box = $('print-dialog');
+  const before = keep ? { bed: $('pd-bed').checked, calib: KALIB.map(([id]) => $(id).checked), open: $('f-calib').open, status: $('pd-status').textContent,
+    printer: box.dataset.printer, ace: Object.fromEntries([...document.querySelectorAll('.ace-select')].map((s) => [s.dataset.index, s.value])) } : null;
+  box.dataset.printer = printerId;
+  box.dataset.slots = slotsKey();
+  box.hidden = false; $('pd-bed').checked = false; $('pd-status').textContent = '';
+  KALIB.forEach(([id]) => { $(id).checked = false; }); $('f-calib').open = false;
+  if (before) { $('pd-bed').checked = before.bed; KALIB.forEach(([id], i) => { $(id).checked = before.calib[i]; }); $('f-calib').open = before.open; $('pd-status').textContent = before.status; }
+  calibText();
+  const v = j.values || {};
+  $('pd-job').textContent = `${j.model} · ${v.print_time || ''} · ${v.filament_g ? t('unit.grams', { g: num(Number(v.filament_g), 2) }) : ''}`;
+  if (!keep) toStartPage('pd-title');   // "Reprint" in the history
+  $('pd-printer-row').hidden = printerList.length < 2;
+  const sel = $('pd-printer'); sel.textContent = '';
+  printerList.forEach((d) => sel.add(new Option(d.name, d.id, false, d.id === printerId)));
+  const target = $('pd-ace'); target.textContent = '';
+  if (aceSlots.length && (j.filaments || []).length) {
+    const h = document.createElement('h3'); h.textContent = t('pd.aceSlots'); target.appendChild(h);
+    (j.filaments || []).forEach((f) => {
+      const z = document.createElement('div'); z.className = 'row';
+      const fl = document.createElement('span'); fl.className = 'swatch'; fl.style.background = f.color; fl.title = f.color;
+      const sid = `pd-ace-${f.index}`;
+      const l = document.createElement('label'); l.htmlFor = sid; l.textContent = t('pd.filament', { n: f.index + 1, type: f.type });
+      const s = document.createElement('select'); s.id = sid; s.dataset.index = f.index; s.className = 'ace-select';
+      s.add(new Option(t('pd.noAce'), ''));
+      aceSlots.forEach((a) => s.add(new Option(`${slotName(a.index)}: ${a.type || '?'} ${a.color || ''}`, a.index)));
+      const match = aceSlots.find((a) => (a.type || '').toUpperCase() === (f.type || '').toUpperCase());
+      const single = (j.filaments || []).length === 1;
+      const planned = j.colors && j.colors[f.index] ? j.colors[f.index].slot : null;
+      if (planned !== null && aceSlots.some((a) => a.index === planned)) s.value = planned; // slot chosen per colour when slicing (1.10.0)
+      else if (single && chosenSlot !== null && aceSlots.some((a) => a.index === chosenSlot)) s.value = chosenSlot;
+      else if (match) s.value = match.index;
+      // rebuilt for the same printer (e.g. language change): keep a slot chosen by hand, if it still exists
+      const kept = before && before.printer === printerId ? before.ace[String(f.index)] : undefined;
+      if (kept !== undefined && (kept === '' || aceSlots.some((a) => String(a.index) === kept))) s.value = kept;
+      const w = document.createElement('span'); w.className = 'warning';
+      const restCheck = () => {
+        const sp = spools.find((x) => x.slot === Number(s.value)); const need = Number(f.grams || (single ? v.filament_g : 0));
+        w.textContent = sp && sp.remaining_g !== undefined && need && sp.remaining_g < need ? t('pd.lowSpool', { left: num(Math.round(sp.remaining_g)), need: num(Math.round(need)) }) : '';
       };
-      s.onchange = restPruefen; restPruefen();
-      z.append(fl, l, s, w); ziel.appendChild(z);
+      s.onchange = restCheck; restCheck();
+      z.append(fl, l, s, w); target.appendChild(z);
     });
-  } else if (!druckerDa) {
-    ziel.innerHTML = '<p class="leise">Drucker ist noch nicht angebunden – Drucken ist gesperrt.</p>';
+  } else if (!printerReady) {
+    const p = document.createElement('p'); p.className = 'muted'; p.textContent = t('pd.noPrinter'); target.appendChild(p);
   }
-  ddPruefen();
-  $('druckdialog').scrollIntoView({ behavior: sanft() });
+  pdCheck();
+  if (!keep) box.scrollIntoView({ behavior: smooth() });
 }
-const KALIB = [['dd-nivellieren', 'Bett'], ['dd-vibration', 'Vibration'], ['dd-fluss', 'Fluss']];
-function kalibText() {
-  const an = KALIB.filter(([id]) => $(id).checked).map(([, n]) => n);
-  $('kalib-wert').textContent = '· ' + (an.length ? an.join(', ') : 'aus');
-  $('k-kalib').classList.toggle('geaendert', an.length > 0);
+const KALIB = [['pd-leveling', 'calib.bed'], ['pd-vibration', 'calib.vibration'], ['pd-flow', 'calib.flow']];
+function calibText() {
+  const on = KALIB.filter(([id]) => $(id).checked).map(([, n]) => t(n));
+  $('calib-value').textContent = '· ' + (on.length ? on.join(', ') : t('common.off'));
+  $('f-calib').classList.toggle('changed', on.length > 0);
 }
-KALIB.forEach(([id]) => $(id).addEventListener('change', kalibText));
-function ddPruefen() { $('dd-start').disabled = !(druckerDa && $('dd-bett').checked && aktJob); }
-$('dd-bett').onchange = ddPruefen;
-// Anderer Drucker im Druckdialog: gilt auch fuer die Druckerkarte; Faecher und Bett-Bestaetigung neu
-$('dd-drucker').onchange = async () => { await druckerWechseln($('dd-drucker').value); $('dd-drucker').focus(); };
-$('druck-oeffnen').onclick = () => druckDialog(aktJob);
-$('dd-abbruch').onclick = () => { $('druckdialog').hidden = true; };
-$('dd-start').onclick = async () => {
-  const ziel = $('druckdialog').dataset.drucker || druckerId;
-  if (ziel !== druckerId) { druckDialog(aktJob); return; }   // Drucker inzwischen gewechselt: Dialog neu, Bett neu bestaetigen
-  if (!confirm(druckerListe.length > 1 ? `Druck auf „${druckerName(ziel)}“ jetzt starten?` : 'Druck jetzt starten?')) return;
-  const ace = {}; const aceFarbe = {};
-  document.querySelectorAll('.ace-wahl').forEach((s) => { if (s.value !== '') ace[s.dataset.index] = Number(s.value); });
-  aceFaecher.forEach((a) => { aceFarbe[a.index] = a.farbe; });
-  $('dd-start').disabled = true; $('dd-status').textContent = 'Wird hochgeladen und gestartet …';
+KALIB.forEach(([id]) => $(id).addEventListener('change', calibText));
+function pdCheck() { $('pd-start').disabled = !(printerReady && $('pd-bed').checked && curJob); }
+$('pd-bed').onchange = pdCheck;
+// Another printer in the print dialog: applies to the printer card too; slots and bed confirmation again
+$('pd-printer').onchange = async () => { await printerSwitch($('pd-printer').value); $('pd-printer').focus(); };
+$('print-open').onclick = () => printDialog(curJob);
+$('pd-close').onclick = () => { $('print-dialog').hidden = true; };
+$('pd-start').onclick = async () => {
+  const target = $('print-dialog').dataset.printer || printerId;
+  if (target !== printerId) { printDialog(curJob); return; }   // printer changed meanwhile: dialog again, confirm the bed again
+  if (!confirm(printerList.length > 1 ? t('pd.confirmOn', { printer: printerName(target) }) : t('pd.confirm'))) return;
+  const ace = {}; const aceColor = {};
+  document.querySelectorAll('.ace-select').forEach((s) => { if (s.value !== '') ace[s.dataset.index] = Number(s.value); });
+  aceSlots.forEach((a) => { aceColor[a.index] = a.color; });
+  $('pd-start').disabled = true; $('pd-status').textContent = t('pd.starting');
   try {
-    await api(dq('/api/drucker/bett-frei', ziel), { method: 'POST' });
-    const r = await api(`/api/jobs/${aktJob.job}/drucken`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ drucker: ziel, ace, ace_farbe: aceFarbe, kalibrierung: { nivellieren: $('dd-nivellieren').checked, vibration: $('dd-vibration').checked, fluss: $('dd-fluss').checked } }) });
-    const t = r && r.trocknung;
-    const tText = !t ? '' : t.ok ? (t.status === 'laeuft bereits' ? ' ACE-Trocknung lief schon und läuft weiter.' : ` ACE trocknet mit ${t.temp} °C für ${t.minuten / 60} h.`) : ` ACE-Trocknung nicht eingeschaltet: ${t.fehler}`;
-    $('dd-status').textContent = (druckerListe.length > 1 ? `Druck auf ${druckerName(ziel)} gestartet.` : 'Druck gestartet.') + tText; verlaufLaden(); druckerAbfragen();
-  } catch (e) { $('dd-status').textContent = `Fehler: ${e.message}`; ddPruefen(); }
+    await api(pq('/api/printer/bed-clear', target), { method: 'POST' });
+    const r = await api(`/api/jobs/${curJob.job}/print`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ printer: target, ace, ace_color: aceColor, calibration: { leveling: $('pd-leveling').checked, vibration: $('pd-vibration').checked, flow: $('pd-flow').checked } }) });
+    const d = r && r.drying;
+    const dText = !d ? '' : d.ok ? (d.status === 'already_running' ? ' ' + t('pd.dryingRunning') : ' ' + t('pd.dryingOn', { temp: num(d.temp), h: num(d.minutes / 60) })) : ' ' + t('pd.dryingFailed', { msg: errorText(d.error) });
+    $('pd-status').textContent = (printerList.length > 1 ? t('pd.startedOn', { printer: printerName(target) }) : t('pd.started')) + dText; historyLoad(); printerPoll();
+  } catch (e) { $('pd-status').textContent = t('common.error', { msg: e.message }); pdCheck(); }
 };
 
-// --- Verlauf ---
-// Verbrauch je Druck steht seit 1.11.0 direkt am Verlaufseintrag
-function verbrauchZeile(b) {
-  const z = document.createElement('div'); z.className = 'verbrauch' + (b.offen ? ' offen-zeile' : ''); z.tabIndex = -1; z.dataset.buchung = b.id || '';
-  const zeit = (b.zeit || '').replace(/^(\d{4})-(\d\d)-(\d\d) /, (_, y, m, d) => `${Number(d)}.${Number(m)}. `);
-  const t = document.createElement('span');
-  const faecher = Object.entries(b.gramm_je_fach || {});
-  t.textContent = `Gedruckt ${zeit} · ${Math.round(b.gramm || 0)} g${druckerListe.length > 1 && b.drucker ? ' · ' + b.drucker : ''}`;
-  z.appendChild(t);
-  if (b.offen && b.drucker_id && b.drucker_id !== druckerId) {
-    // Faecher gehoeren zu einem anderen Drucker: dort zuordnen
-    const h = document.createElement('span'); h.className = 'warn-text'; h.textContent = ` · Fach unklar – zuordnen unter ${b.drucker || 'dem anderen Drucker'}`; z.appendChild(h);
-  } else if (b.offen) {
-    const h = document.createElement('span'); h.className = 'warn-text'; h.textContent = ' · Fach unklar'; z.appendChild(h);
-    const k = document.createElement('div'); k.className = 'knoepfe zuordnen'; k.setAttribute('role', 'group'); k.setAttribute('aria-label', zeit ? `Verbrauch vom ${zeit.trim()} zuordnen` : 'Verbrauch ohne Datum zuordnen');
-    spulen.filter((sp) => sp.belegt).forEach((sp) => {
-      const x = document.createElement('button'); x.type = 'button'; x.textContent = fachName(sp.fach); x.dataset.rolle = `fach-${sp.fach}`;
-      x.append(' ', farbfleck(sp.farbe));
-      x.onclick = () => buchungZuordnen(b.id, sp.fach, zeit.trim());
+// --- History ---
+// Consumption per print is shown on the history entry since 1.11.0
+function usageRow(b) {
+  const z = document.createElement('div'); z.className = 'usage' + (b.open ? ' open-row' : ''); z.tabIndex = -1; z.dataset.booking = b.id || '';
+  const when = fmtShortDateTime(b.time || '');
+  const s = document.createElement('span');
+  const slots = Object.entries(b.grams_per_slot || {});
+  s.textContent = `${t('history.printed', { when })} · ${grams(b.grams)}${printerList.length > 1 && b.printer ? ' · ' + b.printer : ''}`;
+  z.appendChild(s);
+  if (b.open && b.printer_id && b.printer_id !== printerId) {
+    // slots belong to another printer: assign there
+    const h = document.createElement('span'); h.className = 'warn-text'; h.textContent = ' · ' + t('history.unclearOther', { printer: b.printer || t('history.otherPrinter') }); z.appendChild(h);
+  } else if (b.open) {
+    const h = document.createElement('span'); h.className = 'warn-text'; h.textContent = ' · ' + t('history.unclear'); z.appendChild(h);
+    const k = document.createElement('div'); k.className = 'buttons assign'; k.setAttribute('role', 'group'); k.setAttribute('aria-label', when ? t('history.assignFrom', { when }) : t('history.assignNoDate'));
+    spools.filter((sp) => sp.occupied).forEach((sp) => {
+      const x = document.createElement('button'); x.type = 'button'; x.textContent = slotName(sp.slot); x.dataset.role = `slot-${sp.slot}`;
+      x.append(' ', swatch(sp.color));
+      x.onclick = () => bookingAssign(b.id, sp.slot, when);
       k.appendChild(x);
     });
-    const n = document.createElement('button'); n.type = 'button'; n.textContent = 'Nicht aus dem ACE'; n.dataset.rolle = 'nicht-ace';
-    n.onclick = () => buchungZuordnen(b.id, null, zeit.trim());
+    const n = document.createElement('button'); n.type = 'button'; n.textContent = t('history.notAce'); n.dataset.role = 'not-ace';
+    n.onclick = () => bookingAssign(b.id, null, when);
     k.appendChild(n); z.appendChild(k);
-  } else if (b.ignoriert) {
-    t.textContent += ' · nicht gezählt';
+  } else if (b.ignored) {
+    s.textContent += ' · ' + t('history.notCounted');
   } else {
-    // Ohne Farbpunkt: Die Buchung kennt nur das Fach, nicht die damalige Spulenfarbe
-    faecher.forEach(([f, g]) => {
+    // Without a colour dot: the booking only knows the slot, not the spool colour at the time
+    slots.forEach(([f, g]) => {
       const c = document.createElement('span'); c.className = 'chip';
-      const aus = document.createElement('span'); aus.className = 'sr-only'; aus.textContent = 'aus ';
-      c.append(aus, `${fachName(f)}${faecher.length > 1 ? ' · ' + Math.round(g) + ' g' : ''}`);
+      const from = document.createElement('span'); from.className = 'sr-only'; from.textContent = t('history.from') + ' ';
+      c.append(from, `${slotName(f)}${slots.length > 1 ? ' · ' + grams(g) : ''}`);
       z.appendChild(c);
     });
   }
   return z;
 }
-// --- Verlauf als eigene Seite (1.12.0): #verlauf, Zurueck oben links und per Browser/Handy ---
-let vonStart = false, startScroll = 0;
-function aufVerlauf() { return location.hash === '#verlauf'; }
-function seiteZeigen(fokus) {
-  const v = aufVerlauf();
-  if ($('seite-verlauf').hidden === !v) return;
+// --- History as a page of its own (1.12.0): #history, Back at the top left and via browser/phone ---
+let fromStart = false, startScroll = 0;
+// old bookmarks of 1.x used #verlauf
+if (location.hash === '#verlauf') history.replaceState(null, '', '#history');
+function onHistory() { return location.hash === '#history'; }
+function pageTitle() { document.title = onHistory() ? `${t('history.title')} – ${t('app.title')}` : t('app.title'); }
+function pageShow(focus) {
+  const v = onHistory();
+  if ($('page-history').hidden === !v) return;
   if (v) startScroll = window.scrollY;
-  $('seite-start').hidden = v; $('seite-verlauf').hidden = !v;
-  wahlZeichnen();
-  document.title = v ? 'Verlauf – 3D-Druck' : '3D-Druck';
-  if (v) { window.scrollTo(0, 0); $('h-verlauf').focus({ preventScroll: true }); verlaufLaden().catch(() => {}); }
-  else { window.scrollTo(0, startScroll); (typeof fokus === 'string' && $(fokus) || $('v-oeffnen')).focus({ preventScroll: true }); }
+  $('page-start').hidden = v; $('page-history').hidden = !v;
+  overviewDraw();
+  pageTitle();
+  if (v) { window.scrollTo(0, 0); $('h-title').focus({ preventScroll: true }); historyLoad().catch(() => {}); }
+  else { window.scrollTo(0, startScroll); (typeof focus === 'string' && $(focus) || $('h-open')).focus({ preventScroll: true }); }
 }
-function zurStartseite(fokus) {
-  if (!aufVerlauf()) return;
-  history.replaceState(null, '', location.pathname + location.search); vonStart = false; seiteZeigen(fokus);
+function toStartPage(focus) {
+  if (!onHistory()) return;
+  history.replaceState(null, '', location.pathname + location.search); fromStart = false; pageShow(focus);
 }
-window.addEventListener('hashchange', () => seiteZeigen());
-$('v-oeffnen').onclick = () => { vonStart = true; location.hash = 'verlauf'; };
-$('v-zurueck').onclick = () => { if (vonStart) history.back(); else zurStartseite(); };
+window.addEventListener('hashchange', () => pageShow());
+$('h-open').onclick = () => { fromStart = true; location.hash = 'history'; };
+$('h-back').onclick = () => { if (fromStart) history.back(); else toStartPage(); };
 
-let verlaufNr = 0, verlaufFokus = null;
-async function verlaufLaden() {
-  const nr = ++verlaufNr;
-  const liste = await api('/api/verlauf'); const ul = $('verlauf');
-  if (nr !== verlaufNr) return;   // eine juengere Abfrage laeuft schon
-  const offenZahl = liste.reduce((s, e) => s + (e.buchungen || []).filter((b) => b.offen && !b.ignoriert).length, 0);
-  setzen('v-anzahl', `· ${liste.length} ${liste.length === 1 ? 'Eintrag' : 'Einträge'}${offenZahl ? ` · ${offenZahl} offen` : ''}`);
-  const key = JSON.stringify([liste, spulen.map((s) => [s.fach, s.farbe, s.belegt])]);
-  if (key === verlaufLaden.key) return;
-  verlaufLaden.key = key;
-  // Fokus merken: Eintrag + Rolle des Knopfs; nach dem Zuordnen gibt verlaufFokus das Ziel vor
+let historyNr = 0, historyFocus = null;
+async function historyLoad() {
+  const nr = ++historyNr;
+  const list = await api('/api/history'); const ul = $('history');
+  if (nr !== historyNr) return;   // a newer request is already running
+  const openCount = list.reduce((s, e) => s + (e.bookings || []).filter((b) => b.open && !b.ignored).length, 0);
+  setText('h-count', `· ${t('history.entries', { n: list.length, count: num(list.length) })}${openCount ? ' · ' + t('history.open', { n: num(openCount) }) : ''}`);
+  const key = JSON.stringify([lang(), list, spools.map((s) => [s.slot, s.color, s.occupied])]);
+  if (key === historyLoad.key) return;
+  historyLoad.key = key;
+  // Remember the focus: entry + role of the button; after assigning, historyFocus gives the target
   const a = document.activeElement;
-  let ziel = verlaufFokus; verlaufFokus = null;
-  if (!ziel && a && ul.contains(a)) {
+  let target = historyFocus; historyFocus = null;
+  if (!target && a && ul.contains(a)) {
     const li = a.closest('li');
-    const nachbar = li && (li.nextElementSibling || li.previousElementSibling);
-    ziel = { li: li?.dataset.id, rolle: a.dataset?.rolle, nachbar: nachbar?.dataset.id };
+    const neighbour = li && (li.nextElementSibling || li.previousElementSibling);
+    target = { li: li?.dataset.id, role: a.dataset?.role, neighbour: neighbour?.dataset.id };
   }
   ul.textContent = '';
-  if (!liste.length) { ul.innerHTML = '<li class="leise">Noch keine Aufträge.</li>'; return; }
-  liste.forEach((j) => {
+  if (!list.length) { const li = document.createElement('li'); li.className = 'muted'; li.textContent = t('history.empty'); ul.appendChild(li); return; }
+  list.forEach((j) => {
     const li = document.createElement('li'); li.tabIndex = -1;
-    li.dataset.id = j.job || ((j.buchungen || [])[0] || {}).id || '';
-    const t = document.createElement('div');
-    t.innerHTML = `<strong></strong><span class="leise"></span>`;
-    if (j.art === 'druck') {
-      li.className = 'fremd';
-      t.querySelector('strong').textContent = (j.modell || 'Unbekannter Druck').replace(/\.gcode(\.3mf)?$/i, '');
-      t.querySelector('span').textContent = j.auftrag_entfernt ? ' · aus der App, Auftrag entfernt' : ' · nicht aus der App';
-      li.append(t, ...j.buchungen.map(verbrauchZeile)); ul.appendChild(li);
+    li.dataset.id = j.job || ((j.bookings || [])[0] || {}).id || '';
+    const head = document.createElement('div');
+    const strong = document.createElement('strong'); const meta = document.createElement('span'); meta.className = 'muted';
+    head.append(strong, meta);
+    if (j.kind === 'print') {
+      li.className = 'external';
+      strong.textContent = (j.model || t('history.unknownPrint')).replace(/\.gcode(\.3mf)?$/i, '');
+      meta.textContent = ' · ' + (j.job_removed ? t('history.jobRemoved') : t('history.notFromApp'));
+      li.append(head, ...j.bookings.map(usageRow)); ul.appendChild(li);
       return;
     }
-    t.querySelector('strong').textContent = j.modell;
-    t.querySelector('span').textContent = ` ${j.zeit || 'ohne Datum'} · ${(j.qualitaet || '').split(' @')[0]} · ${j.farben && j.farben.length > 1 ? j.farben.length + ' Farben' : (j.material || '').split(' @')[0].replace('Anycubic ', '')} · ${j.werte.druckzeit || ''}${j.werte.filament_g ? ' · geplant ' + j.werte.filament_g + ' g' : ''}${j.verkleinert ? ' · verkleinert auf ' + j.verkleinert.auf + ' %' : ''}`;
-    li.append(t, ...(j.buchungen || []).map(verbrauchZeile));
-    if (!(j.buchungen || []).length && j.gedruckt?.length) {
-      const z = document.createElement('div'); z.className = 'verbrauch leise'; z.textContent = `Gestartet ${j.gedruckt.length}× · kein Verbrauch gemeldet (Druck läuft noch, oder die App war beim Druckende aus)`; li.appendChild(z);
+    const v = j.values || {};
+    strong.textContent = j.model;
+    meta.textContent = ` ${j.time ? fmtDateTime(j.time) : t('history.noDate')} · ${(j.quality || '').split(' @')[0]} · ${j.colors && j.colors.length > 1 ? t('history.colors', { n: j.colors.length }) : (j.material || '').split(' @')[0].replace('Anycubic ', '')} · ${v.print_time || ''}${v.filament_g ? ' · ' + t('history.planned', { g: num(Number(v.filament_g), 2) }) : ''}${j.scaled_down ? ' · ' + t('history.scaledTo', { to: num(j.scaled_down.to) }) : ''}`;
+    li.append(head, ...(j.bookings || []).map(usageRow));
+    if (!(j.bookings || []).length && j.printed?.length) {
+      const z = document.createElement('div'); z.className = 'usage muted'; z.textContent = t('history.startedNoUsage', { n: j.printed.length }); li.appendChild(z);
     }
-    const k = document.createElement('div'); k.className = 'knoepfe';
-    const a = document.createElement('a'); a.className = 'knopf'; a.href = `/api/jobs/${j.job}/datei`; a.textContent = 'Datei'; a.dataset.rolle = 'datei';
-    const d = document.createElement('button'); d.textContent = 'Nachdrucken'; d.dataset.rolle = 'nachdrucken'; d.onclick = () => druckDialog(j);
-    const z = document.createElement('button'); z.textContent = 'Ansehen'; z.dataset.rolle = 'ansehen'; z.onclick = async () => {
-      // Ansicht liegt auf der Startseite: erst zurueck, dann Fokus auf die Ansichtswahl (1.12.0)
-      zurStartseite();
-      await ansichtFuerJob(j);
-      const w = document.querySelector('#ansicht-wahl .wahl[aria-checked="true"]') || document.querySelector('#ansicht-wahl .wahl');
+    const k = document.createElement('div'); k.className = 'buttons';
+    const dl = document.createElement('a'); dl.className = 'btn'; dl.href = `/api/jobs/${j.job}/file`; dl.textContent = t('history.file'); dl.dataset.role = 'file';
+    const d = document.createElement('button'); d.textContent = t('history.reprint'); d.dataset.role = 'reprint'; d.onclick = () => printDialog(j);
+    const z = document.createElement('button'); z.textContent = t('history.view'); z.dataset.role = 'view'; z.onclick = async () => {
+      // the view is on the start page: go back first, then focus the view choice (1.12.0)
+      toStartPage();
+      await viewForJob(j);
+      const w = document.querySelector('#view-choice .choice[aria-checked="true"]') || document.querySelector('#view-choice .choice');
       if (w) w.focus({ preventScroll: true });
-      $('ansicht').scrollIntoView({ behavior: sanft(), block: 'center' });
+      $('viewer').scrollIntoView({ behavior: smooth(), block: 'center' });
     };
-    const x = document.createElement('button'); x.textContent = 'Entfernen'; x.dataset.rolle = 'entfernen'; x.onclick = async () => { if (confirm('Auftrag entfernen?')) { await api(`/api/jobs/${j.job}`, { method: 'DELETE' }); verlaufLaden(); } };
-    k.append(a, d, z, x); li.append(k); ul.appendChild(li);
+    const x = document.createElement('button'); x.textContent = t('history.remove'); x.dataset.role = 'remove'; x.onclick = async () => { if (confirm(t('history.removeConfirm'))) { await api(`/api/jobs/${j.job}`, { method: 'DELETE' }); historyLoad(); } };
+    k.append(dl, d, z, x); li.append(k); ul.appendChild(li);
   });
-  if (ziel) {
-    const finde = (id) => [...ul.children].find((x) => x.dataset.id === id);
-    const li = finde(ziel.li);
-    const el = (li && ((ziel.buchung && li.querySelector(`.verbrauch[data-buchung="${CSS.escape(ziel.buchung)}"]`)) || (ziel.rolle && li.querySelector(`[data-rolle="${ziel.rolle}"]`)) || li))
-      || finde(ziel.nachbar) || $('h-verlauf');
+  if (target) {
+    const find = (id) => [...ul.children].find((x) => x.dataset.id === id);
+    const li = find(target.li);
+    const el = (li && ((target.booking && li.querySelector(`.usage[data-booking="${CSS.escape(target.booking)}"]`)) || (target.role && li.querySelector(`[data-role="${target.role}"]`)) || li))
+      || find(target.neighbour) || $('h-title');
     el.focus({ preventScroll: true });
   }
 }
 
-// --- Drucker-Status, Steuerung, Kamera ---
-function fertigUm(min) {
-  const e = new Date(Date.now() + min * 60000); const heute = new Date();
-  const uhr = e.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-  if (e.toDateString() === heute.toDateString()) return uhr;
-  const morgen = new Date(heute); morgen.setDate(heute.getDate() + 1);
-  return (e.toDateString() === morgen.toDateString() ? 'morgen ' : e.toLocaleDateString('de-DE', { weekday: 'short' }) + ' ') + uhr;
+// --- Printer state, control, camera ---
+function finishAt(min) {
+  const e = new Date(Date.now() + min * 60000); const today = new Date();
+  const clock = e.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
+  if (e.toDateString() === today.toDateString()) return clock;
+  const tomorrow = new Date(today); tomorrow.setDate(today.getDate() + 1);
+  return (e.toDateString() === tomorrow.toDateString() ? t('time.tomorrow') + ' ' : e.toLocaleDateString(locale(), { weekday: 'short' }) + ' ') + clock;
 }
-function zeitText(s) { s = Number(s); if (!s) return '–'; const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60); return h ? `${h} h ${m} min` : `${m} min`; }
-// Live-Werte (1.10.1):
-// Das Backend haelt die MQTT-Berichte im Speicher, der Abruf ist billig. Alle 2 s, solange die Seite sichtbar ist.
-const ZUSTAND = { printing: ['Druckt', 'druckt'], preheating: ['Heizt auf', 'druckt'], paused: ['Pausiert', 'pause'], pause: ['Pausiert', 'pause'],
-  finished: ['Fertig', 'fertig'], free: ['Bereit', 'bereit'], idle: ['Bereit', 'bereit'], ready: ['Bereit', 'bereit'], busy: ['Beschäftigt', 'druckt'] };
-const RUHE = ['free', 'idle', 'ready', 'finished', ''];
+function timeText(s) { s = Number(s); if (!s) return '–'; const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60); return h ? t('time.hm', { h: num(h), m: num(m) }) : t('time.m', { m: num(m) }); }
+// Live values (1.10.1):
+// The backend keeps the MQTT reports in memory, the request is cheap. Every 2 s while the page is visible.
+const STATE = { printing: ['printing', 'printing'], preheating: ['preheating', 'printing'], paused: ['paused', 'paused'], pause: ['paused', 'paused'],
+  finished: ['finished', 'done'], free: ['ready', 'ready'], idle: ['ready', 'ready'], ready: ['ready', 'ready'], busy: ['busy', 'printing'] };
+const IDLE_STATES = ['free', 'idle', 'ready', 'finished', ''];
 const RING_U = 2 * Math.PI * 52;
-let spulenZeit = 0, abfrageLaeuft = false, fehlversuche = 0, letzterZustand = '';
-const sanft = () => (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
-function setzen(id, text) { const e = $(id); if (e.textContent !== text) e.textContent = text; }
-function kachel(id, wert, soll, anteil, heizt) {
-  const k = $(id); const w = k.querySelector('.k-wert'), s = k.querySelector('.k-soll'), m = k.querySelector('.mini > div');
-  if (w.textContent !== wert) w.textContent = wert;
-  if (s.textContent !== soll) s.textContent = soll;
-  if (m) m.style.width = `${Math.max(0, Math.min(100, anteil || 0))}%`;
-  k.classList.toggle('heizt', !!heizt);
+let spoolsTime = 0, pollRunning = false, failures = 0, lastState = '';
+const smooth = () => (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
+function setText(id, text) { const e = $(id); if (e.textContent !== text) e.textContent = text; }
+const deg = (v) => t('unit.deg', { v: num(v) });
+function tile(id, value, target, share, heating) {
+  const k = $(id); const w = k.querySelector('.t-value'), s = k.querySelector('.t-target'), m = k.querySelector('.mini > div');
+  if (w.textContent !== value) w.textContent = value;
+  if (s.textContent !== target) s.textContent = target;
+  s.dataset.heating = t('tile.heating');
+  if (m) m.style.width = `${Math.max(0, Math.min(100, share || 0))}%`;
+  k.classList.toggle('heating', !!heating);
 }
-function zustandZeigen(text, klasse) {
-  $('d-zustand').hidden = false; setzen('d-zustand-text', text);
-  if ($('d-zustand').className !== `plakette ${klasse}`) $('d-zustand').className = `plakette ${klasse}`;
-  if (text !== letzterZustand) { if (letzterZustand) $('d-ansage').textContent = `Drucker: ${text}`; letzterZustand = text; }
+function stateShow(text, cls) {
+  $('p-state').hidden = false; setText('p-state-text', text);
+  if ($('p-state').className !== `badge ${cls}`) $('p-state').className = `badge ${cls}`;
+  if (text !== lastState) { if (lastState) $('announce').textContent = t('printer.announce', { state: text }); lastState = text; }
 }
-function veraltet(ja) {
-  $('k-drucker').classList.toggle('veraltet', ja);
-  if (ja) zustandZeigen('Keine aktuellen Daten', 'getrennt');
+function stale(yes) {
+  $('printer-card').classList.toggle('stale', yes);
+  if (yes) stateShow(t('state.noData'), 'offline');
 }
-function knoepfeZeigen(sichtbar, roh) {
-  const hatteFokus = $('d-knoepfe').contains(document.activeElement);
-  $('d-knoepfe').hidden = !sichtbar;
-  const pausiert = roh === 'paused' || roh === 'pause';
-  $('d-pause').hidden = pausiert; $('d-weiter').hidden = !pausiert;
-  if (!sichtbar && hatteFokus) $('d-zustand').focus();
+function buttonsShow(visible, raw) {
+  const hadFocus = $('p-buttons').contains(document.activeElement);
+  $('p-buttons').hidden = !visible;
+  const paused = raw === 'paused' || raw === 'pause';
+  $('p-pause').hidden = paused; $('p-resume').hidden = !paused;
+  if (!visible && hadFocus) $('p-state').focus();
 }
-async function druckerAbfragen() {
-  if (abfrageLaeuft) return;
-  abfrageLaeuft = true;
+async function printerPoll() {
+  if (pollRunning) return;
+  pollRunning = true;
   let z;
-  alleAbfragen();
-  const fuer = druckerId;
-  try { z = await api(dq('/api/drucker/status'), { signal: AbortSignal.timeout(5000) }); fehlversuche = 0; }
-  catch { if (++fehlversuche >= 3) veraltet(true); return; }
-  finally { abfrageLaeuft = false; }
-  if (fuer !== druckerId) return;   // inzwischen anderer Drucker gewaehlt
-  $('k-drucker').dataset.fuer = fuer;
-  if (!z.angebunden) { druckerLeeren('Drucker noch nicht angebunden.'); druckerDa = false; return; }
-  druckerDa = !!z.verbunden;
+  allPoll();
+  const forId = printerId;
+  try { z = await api(pq('/api/printer/status'), { signal: AbortSignal.timeout(5000) }); failures = 0; }
+  catch { if (++failures >= 3) stale(true); return; }
+  finally { pollRunning = false; }
+  if (forId !== printerId) return;   // another printer was chosen meanwhile
+  $('printer-card').dataset.for = forId;
+  if (!z.configured) { printerClear(t('printer.notConfigured')); printerReady = false; return; }
+  printerReady = !!z.connected;
   const info = z.info || {};
-  // Im LAN-Modus steht der laufende Auftrag im info-Bericht unter project (remain_time in Minuten).
-  // Der print-Bericht wird nie geleert; er zaehlt nur, solange info.project da ist.
+  // In LAN mode the running job is in the info report under project (remain_time in minutes).
+  // The print report is never cleared; it only counts while info.project is there.
   const proj = info.project || {};
-  const roh = String(proj.state || info.state || (z.verbunden ? 'ready' : '')).toLowerCase();
-  const aktiv = z.verbunden && !RUHE.includes(roh);
-  const p = info.project ? { ...(z.druck || {}), ...proj } : {};
-  const t = Object.keys(z.temperatur || {}).length ? z.temperatur : (info.temp || {});
-  const [ztext, zklasse] = z.verbunden ? (ZUSTAND[roh] || [roh || 'unbekannt', '']) : ['Getrennt', 'getrennt'];
-  const alt = z.verbunden && Number(z.alter_s) > 30;
-  $('k-drucker').classList.toggle('veraltet', alt);
-  if (alt) zustandZeigen('Keine aktuellen Daten', 'getrennt'); else zustandZeigen(ztext, zklasse);
-  setzen('d-status', z.verbunden ? '' : `Nicht verbunden${z.fehler ? ' – ' + z.fehler : ''}`); $('d-status').hidden = !!z.verbunden;
-  const fortschritt = Math.round(Number(p.progress ?? p.print_progress ?? NaN));
-  const live = aktiv && !isNaN(fortschritt);
-  $('d-live').hidden = !live;
+  const raw = String(proj.state || info.state || (z.connected ? 'ready' : '')).toLowerCase();
+  const active = z.connected && !IDLE_STATES.includes(raw);
+  const p = info.project ? { ...(z.print || {}), ...proj } : {};
+  const tp = Object.keys(z.temperature || {}).length ? z.temperature : (info.temp || {});
+  const known = STATE[raw];
+  const [stext, scls] = z.connected ? (known ? [t(`state.${known[0]}`), known[1]] : [raw || t('state.unknown'), '']) : [t('state.disconnected'), 'offline'];
+  const old = z.connected && Number(z.age_s) > 30;
+  $('printer-card').classList.toggle('stale', old);
+  if (old) stateShow(t('state.noData'), 'offline'); else stateShow(stext, scls);
+  setText('p-status', z.connected ? '' : t('printer.notConnected') + (z.error ? ' – ' + errorText(z.error) : '')); $('p-status').hidden = !!z.connected;
+  const progress = Math.round(Number(p.progress ?? p.print_progress ?? NaN));
+  const live = active && !isNaN(progress);
+  $('p-live').hidden = !live;
   if (live) {
     const restMin = Number(p.remain_time ?? p.remaining_time);
-    $('d-ring').style.strokeDashoffset = String(RING_U * (1 - Math.max(0, Math.min(100, fortschritt)) / 100));
-    $('d-ring-feld').setAttribute('aria-valuenow', String(fortschritt));
-    $('d-ring-feld').setAttribute('aria-valuetext', `${fortschritt} %` + (p.total_layers ? `, Schicht ${p.curr_layer ?? '–'} von ${p.total_layers}` : '') + (restMin > 0 ? `, noch ${zeitText(restMin * 60)}` : ''));
-    setzen('d-prozent', `${fortschritt} %`);
-    setzen('d-schicht', p.total_layers ? `Schicht ${p.curr_layer ?? '–'} / ${p.total_layers}` : '');
-    setzen('d-datei', (p.display_filename || p.filename || '–').replace(/\.gcode(\.3mf)?$/i, ''));
-    setzen('d-rest', restMin > 0 ? zeitText(restMin * 60) : '–');
-    setzen('d-ende', restMin > 0 ? fertigUm(restMin) : '–');
+    const layer = p.curr_layer ?? '–';
+    $('p-ring').style.strokeDashoffset = String(RING_U * (1 - Math.max(0, Math.min(100, progress)) / 100));
+    $('p-ring-box').setAttribute('aria-valuenow', String(progress));
+    $('p-ring-box').setAttribute('aria-valuetext', `${num(progress)} %` + (p.total_layers ? ', ' + t('printer.layerOf', { layer, total: p.total_layers }) : '') + (restMin > 0 ? ', ' + t('printer.remaining', { time: timeText(restMin * 60) }) : ''));
+    setText('p-percent', `${num(progress)} %`);
+    setText('p-layer', p.total_layers ? t('printer.layerShort', { layer, total: p.total_layers }) : '');
+    setText('p-file', (p.display_filename || p.filename || '–').replace(/\.gcode(\.3mf)?$/i, ''));
+    setText('p-remaining', restMin > 0 ? timeText(restMin * 60) : '–');
+    setText('p-finish', restMin > 0 ? finishAt(restMin) : '–');
   }
-  $('d-kacheln').hidden = !z.verbunden;
-  if (z.verbunden) {
-    const dI = Number(t.curr_nozzle_temp ?? t.nozzle_temp), dS = Number(t.target_nozzle_temp);
-    const bI = Number(t.curr_hotbed_temp ?? t.hotbed_temp), bS = Number(t.target_hotbed_temp);
-    const sollText = (s) => (isNaN(s) ? '' : s > 0 ? `Soll ${s} °C` : 'aus');
-    kachel('k-duese', isNaN(dI) ? '–' : `${dI} °C`, sollText(dS), dS > 0 ? dI / dS * 100 : 0, dS > 0 && dI < dS - 3);
-    kachel('k-bett', isNaN(bI) ? '–' : `${bI} °C`, sollText(bS), bS > 0 ? bI / bS * 100 : 0, bS > 0 && bI < bS - 2);
+  $('p-tiles').hidden = !z.connected;
+  if (z.connected) {
+    const nI = Number(tp.curr_nozzle_temp ?? tp.nozzle_temp), nS = Number(tp.target_nozzle_temp);
+    const bI = Number(tp.curr_hotbed_temp ?? tp.hotbed_temp), bS = Number(tp.target_hotbed_temp);
+    const targetText = (s) => (isNaN(s) ? '' : s > 0 ? t('tile.target', { v: deg(s) }) : t('common.off'));
+    tile('t-nozzle', isNaN(nI) ? '–' : deg(nI), targetText(nS), nS > 0 ? nI / nS * 100 : 0, nS > 0 && nI < nS - 3);
+    tile('t-bed', isNaN(bI) ? '–' : deg(bI), targetText(bS), bS > 0 ? bI / bS * 100 : 0, bS > 0 && bI < bS - 2);
     const f = Number(info.fan_speed_pct), fa = Number(info.aux_fan_speed_pct);
-    $('k-luefter').hidden = isNaN(f);
-    if (!isNaN(f)) kachel('k-luefter', `${f} %`, isNaN(fa) ? '' : `Zusatz ${fa} %`, f, false);
-    const einheiten = (z.ace_flach || {}).einheiten || [];
-    $('k-ace').hidden = !einheiten.length;
-    if (einheiten.length) {
-      // je Einheit Temperatur und Luftfeuchte; bei mehreren mit Nummer davor (1.12.0)
-      const klima = (e) => [e.temp != null ? `${e.temp} °C` : '', e.humidity != null ? `${e.humidity} %` : ''].filter(Boolean).join(' · ') || '–';
-      const wert = einheiten.length > 1 ? einheiten.map((e) => `${e.id + 1}: ${klima(e)}`).join('; ') : klima(einheiten[0]);
-      const trocknend = einheiten.filter((e) => (e.drying_status || {}).status === 1 && e.drying_status.remain_time > 0);
-      const soll = trocknend.length ? (einheiten.length > 1 ? `trocknet: ACE ${trocknend.map((e) => e.id + 1).join(', ')}` : `trocknet, noch ${zeitText(trocknend[0].drying_status.remain_time * 60)}`) : 'Temperatur · Luftfeuchte';
-      setzen('k-ace-name', einheiten.length > 1 ? `${einheiten.length} ACE` : 'ACE');
-      kachel('k-ace', wert, soll, 0, false);
+    $('t-fan').hidden = isNaN(f);
+    if (!isNaN(f)) tile('t-fan', `${num(f)} %`, isNaN(fa) ? '' : t('tile.aux', { v: num(fa) }), f, false);
+    const units = (z.ace_flat || {}).units || [];
+    $('t-ace').hidden = !units.length;
+    if (units.length) {
+      // temperature and humidity per unit; with several, the number in front (1.12.0)
+      const climate = (e) => [e.temp != null ? deg(e.temp) : '', e.humidity != null ? `${num(e.humidity)} %` : ''].filter(Boolean).join(' · ') || '–';
+      const value = units.length > 1 ? units.map((e) => `${e.id + 1}: ${climate(e)}`).join('; ') : climate(units[0]);
+      const drying = units.filter((e) => (e.drying_status || {}).status === 1 && e.drying_status.remain_time > 0);
+      const target = drying.length ? (units.length > 1 ? t('tile.dryingUnits', { list: drying.map((e) => e.id + 1).join(', ') }) : t('tile.dryingLeft', { time: timeText(drying[0].drying_status.remain_time * 60) })) : t('tile.climate');
+      setText('t-ace-name', units.length > 1 ? `${units.length} ACE` : 'ACE');
+      tile('t-ace', value, target, 0, false);
     }
   }
-  knoepfeZeigen(aktiv, roh);
-  const af = z.ace_flach || {};
-  aceEinheiten = Math.max(1, (af.einheiten || []).length);
-  aktivesFach = aktiv && Number.isInteger(af.geladen) ? af.geladen : null;
-  const slots = af.faecher || [];
-  aceFaecher = slots.map((s, i) => ({ index: s.index ?? i, einheit: s.einheit ?? 0, typ: s.type || s.material_type || '', farbe: Array.isArray(s.color) ? '#' + s.color.slice(0, 3).map((c) => Number(c).toString(16).padStart(2, '0')).join('') : (s.color || '') }));
-  if (!$('druckdialog').hidden && aktJob && $('druckdialog').dataset.drucker === druckerId && $('druckdialog').dataset.faecher !== faecherKey()) druckDialog(aktJob);
-  ddPruefen();
-  if (Date.now() - spulenZeit > 10000) { spulenZeit = Date.now(); spulenLaden(); } else spulenKurz();
+  buttonsShow(active, raw);
+  const af = z.ace_flat || {};
+  aceUnits = Math.max(1, (af.units || []).length);
+  activeSlot = active && Number.isInteger(af.loaded) ? af.loaded : null;
+  const slots = af.slots || [];
+  aceSlots = slots.map((s, i) => ({ index: s.index ?? i, unit: s.unit ?? 0, type: s.type || s.material_type || '', color: Array.isArray(s.color) ? '#' + s.color.slice(0, 3).map((c) => Number(c).toString(16).padStart(2, '0')).join('') : (s.color || '') }));
+  if (!$('print-dialog').hidden && curJob && $('print-dialog').dataset.printer === printerId && $('print-dialog').dataset.slots !== slotsKey()) printDialog(curJob);
+  pdCheck();
+  if (Date.now() - spoolsTime > 10000) { spoolsTime = Date.now(); spoolsLoad(); } else spoolsShort();
 }
 
-// --- Spulenbestand und Farbwahl ---
-function farbfleck(hex) { const f = document.createElement('span'); f.className = 'farbe'; f.style.background = hex || '#808080'; f.title = hex || ''; return f; }
-function materialZuFach(sp) {
-  if (!optionen || !sp.material) return;
-  const m = optionen.material.find((x) => x.name.replace(/^Anycubic /, '').split(' @')[0].toUpperCase() === sp.material.toUpperCase() && /^Anycubic /.test(x.name));
-  if (m) waehlen('material', m.id);
+// --- Spool stock and colour choice ---
+function swatch(hex) { const f = document.createElement('span'); f.className = 'swatch'; f.style.background = hex || '#808080'; f.title = hex || ''; return f; }
+function materialForSlot(sp) {
+  if (!options || !sp.material) return;
+  const m = options.material.find((x) => x.name.replace(/^Anycubic /, '').split(' @')[0].toUpperCase() === sp.material.toUpperCase() && /^Anycubic /.test(x.name));
+  if (m) choose('material', m.id);
 }
-function fachWaehlen(fach, materialMit = true) {
-  gewaehltesFach = fach;
-  try { localStorage.setItem('fach', String(fach)); } catch { /* ohne Speicher */ }
-  document.querySelectorAll('#farbwahl .wahl').forEach((b) => b.setAttribute('aria-checked', Number(b.dataset.fach) === fach ? 'true' : 'false'));
-  const sp = spulen.find((x) => x.fach === fach); if (sp && materialMit) materialZuFach(sp);
-  mehrfarbZeichnen(); farbeSetzen();
+function slotChoose(slot, withMaterial = true) {
+  chosenSlot = slot;
+  store.set('slot', String(slot));
+  document.querySelectorAll('#slot-choice .choice').forEach((b) => b.setAttribute('aria-checked', Number(b.dataset.slot) === slot ? 'true' : 'false'));
+  const sp = spools.find((x) => x.slot === slot); if (sp && withMaterial) materialForSlot(sp);
+  multicolorDraw(); colorApply();
 }
-// --- Verbrauch je Druck, auch fremde Drucke (1.9.0) ---
-function spulenKurz() {
-  const ul = $('spulen-kurz');
-  if (!spulen.length) { if (ul.dataset.key !== 'leer') { ul.dataset.key = 'leer'; ul.innerHTML = '<li class="leise">Keine ACE-Daten – Drucker nicht verbunden?</li>'; } return; }
-  const key = JSON.stringify([aceEinheiten, aktivesFach, spulen.map((sp) => [sp.fach, sp.belegt, sp.farbe, sp.material, sp.rest_prozent])]);
+function listMessage(ul, text) { ul.textContent = ''; const li = document.createElement('li'); li.className = 'muted'; li.textContent = text; ul.appendChild(li); }
+// --- Consumption per print, prints from other sources too (1.9.0) ---
+function spoolsShort() {
+  const ul = $('spools-short');
+  if (!spools.length) { const k = 'empty:' + lang(); if (ul.dataset.key !== k) { ul.dataset.key = k; listMessage(ul, t('spools.noData')); } return; }
+  const key = JSON.stringify([lang(), aceUnits, activeSlot, spools.map((sp) => [sp.slot, sp.occupied, sp.color, sp.material, sp.remaining_pct])]);
   if (ul.dataset.key === key) return; ul.dataset.key = key; ul.textContent = '';
-  // bei mehreren ACE eine Zeile je Einheit mit Ueberschrift (1.12.0)
-  ul.classList.toggle('mehrere', aceEinheiten > 1);
-  let einheit = -1;
-  spulen.forEach((sp) => {
-    if (aceEinheiten > 1 && Math.floor(sp.fach / 4) !== einheit) {
-      einheit = Math.floor(sp.fach / 4);
-      const k = document.createElement('li'); k.className = 'sk-einheit'; k.setAttribute('aria-hidden', 'true'); k.textContent = `ACE ${einheit + 1}`;
+  // with several ACE, one row per unit with a heading (1.12.0)
+  ul.classList.toggle('multi', aceUnits > 1);
+  let unit = -1;
+  spools.forEach((sp) => {
+    if (aceUnits > 1 && Math.floor(sp.slot / 4) !== unit) {
+      unit = Math.floor(sp.slot / 4);
+      const k = document.createElement('li'); k.className = 'ss-unit'; k.setAttribute('aria-hidden', 'true'); k.textContent = `ACE ${unit + 1}`;
       ul.appendChild(k);
     }
-    const li = document.createElement('li'); if (sp.fach === aktivesFach) li.className = 'aktiv';
-    const n = document.createElement('span'); n.className = 'sk-name';
-    // bei mehreren ACE steht die Einheit als Zeilenueberschrift; sichtbar "Fach n", der volle Name fuer Screenreader (1.12.0)
-    if (aceEinheiten > 1) {
-      const k = document.createElement('span'); k.setAttribute('aria-hidden', 'true'); k.textContent = `Fach ${(sp.fach % 4) + 1}`;
-      const v = document.createElement('span'); v.className = 'sr-only'; v.textContent = fachName(sp.fach);
+    const li = document.createElement('li'); if (sp.slot === activeSlot) li.className = 'active';
+    const n = document.createElement('span'); n.className = 'ss-name';
+    // with several ACE the unit is the row heading; visible "Slot n", the full name for screen readers (1.12.0)
+    if (aceUnits > 1) {
+      const k = document.createElement('span'); k.setAttribute('aria-hidden', 'true'); k.textContent = t('slot.slot', { slot: (sp.slot % 4) + 1 });
+      const v = document.createElement('span'); v.className = 'sr-only'; v.textContent = slotName(sp.slot);
       n.append(k, v);
-    } else n.textContent = fachName(sp.fach);
-    const w = document.createElement('span'); w.className = 'sk-wert';
-    w.textContent = !sp.belegt ? 'leer' : sp.rest_prozent !== undefined ? `${sp.rest_prozent} %${sp.rest_prozent < 15 ? ' · knapp' : ''}` : sp.material;
-    if (sp.belegt) { const sr = document.createElement('span'); sr.className = 'sr-only'; sr.textContent = `, ${sp.material}`; n.appendChild(sr); }
-    li.append(farbfleck(sp.belegt ? sp.farbe : '#00000000'), n, w);
-    if (sp.fach === aktivesFach) { const a = document.createElement('span'); a.className = 'sk-aktiv'; a.textContent = 'aktiv'; li.appendChild(a); }
-    if (sp.belegt && sp.rest_prozent !== undefined) {
-      const b = document.createElement('div'); b.className = 'mini' + (sp.rest_prozent < 15 ? ' knapp' : '');
-      const f = document.createElement('div'); f.style.width = `${Math.max(0, Math.min(100, sp.rest_prozent))}%`; b.appendChild(f); li.appendChild(b);
+    } else n.textContent = slotName(sp.slot);
+    const w = document.createElement('span'); w.className = 'ss-value';
+    w.textContent = !sp.occupied ? t('spools.empty') : sp.remaining_pct !== undefined ? `${num(sp.remaining_pct)} %${sp.remaining_pct < 15 ? ' · ' + t('spools.low') : ''}` : sp.material;
+    if (sp.occupied) { const sr = document.createElement('span'); sr.className = 'sr-only'; sr.textContent = `, ${sp.material}`; n.appendChild(sr); }
+    li.append(swatch(sp.occupied ? sp.color : '#00000000'), n, w);
+    if (sp.slot === activeSlot) { const a = document.createElement('span'); a.className = 'ss-active'; a.textContent = t('spools.active'); li.appendChild(a); }
+    if (sp.occupied && sp.remaining_pct !== undefined) {
+      const b = document.createElement('div'); b.className = 'mini' + (sp.remaining_pct < 15 ? ' low' : '');
+      const f = document.createElement('div'); f.style.width = `${Math.max(0, Math.min(100, sp.remaining_pct))}%`; b.appendChild(f); li.appendChild(b);
     }
     ul.appendChild(li);
   });
 }
-$('offen-zuordnen').onclick = async () => {
-  if (!aufVerlauf()) { vonStart = true; location.hash = 'verlauf'; seiteZeigen(); }
-  let ziel = document.querySelector('#verlauf .zuordnen button');
-  if (!ziel) { verlaufLaden.key = null; try { await verlaufLaden(); } catch { /* Meldung unten */ } ziel = document.querySelector('#verlauf .zuordnen button'); }
-  if (!ziel) { $('verlauf-status').textContent = 'Kein offener Druck gefunden. Der Verlauf konnte nicht geladen werden oder ist schon zugeordnet.'; return; }
-  ziel.focus({ preventScroll: true }); ziel.closest('li').scrollIntoView({ behavior: sanft(), block: 'center' });
+$('open-assign').onclick = async () => {
+  if (!onHistory()) { fromStart = true; location.hash = 'history'; pageShow(); }
+  let target = document.querySelector('#history .assign button');
+  if (!target) { historyLoad.key = null; try { await historyLoad(); } catch { /* message below */ } target = document.querySelector('#history .assign button'); }
+  if (!target) { $('history-status').textContent = t('history.noOpen'); return; }
+  target.focus({ preventScroll: true }); target.closest('li').scrollIntoView({ behavior: smooth(), block: 'center' });
 };
-function buchungenZeigen(d) {
-  const offen = d.offen_anzahl ?? (d.buchungen || []).filter((b) => b.offen).length;
-  $('offen-hinweis').hidden = !offen;
-  $('offen-text').textContent = offen === 1 ? 'Ein Druck ist keinem Fach zugeordnet.' : `${offen} Drucke sind keinem Fach zugeordnet.`;
-  verlaufLaden().catch(() => {});
+function bookingsShow(d) {
+  const open = d.open_count ?? (d.bookings || []).filter((b) => b.open).length;
+  $('open-note').hidden = !open;
+  $('open-text').textContent = t('spools.openNote', { n: open, count: num(open) });
+  historyLoad().catch(() => {});
 }
-async function buchungZuordnen(id, fach, zeit) {
+async function bookingAssign(id, slot, when) {
   try {
-    await api(dq('/api/spulen/buchung'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, fach }) });
-    const li = document.querySelector(`#verlauf .verbrauch[data-buchung="${CSS.escape(id)}"]`)?.closest('li');
-    verlaufFokus = { li: li?.dataset.id, buchung: id };
-    $('verlauf-status').textContent = `Verbrauch${zeit ? ' vom ' + zeit : ''} ${fach === null ? 'als nicht aus dem ACE markiert' : fachName(fach) + ' zugeordnet'}.`;
-    spulenLaden();
+    await api(pq('/api/spools/booking'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, slot }) });
+    const li = document.querySelector(`#history .usage[data-booking="${CSS.escape(id)}"]`)?.closest('li');
+    historyFocus = { li: li?.dataset.id, booking: id };
+    $('history-status').textContent = slot === null ? t(when ? 'history.assignedNotAceFrom' : 'history.assignedNotAce', { when })
+      : t(when ? 'history.assignedFrom' : 'history.assigned', { when, slot: slotName(slot) });
+    spoolsLoad();
   } catch (e) { alert(e.message); }
 }
-async function spulenLaden() {
+async function spoolsLoad() {
   let d;
-  const fuer = druckerId;
-  try { d = await api(dq('/api/spulen')); } catch { return; }
-  if (fuer !== druckerId) return;
-  spulen = d.faecher || [];
-  const sKey = JSON.stringify([d.faecher, d.buchungen]);
-  if (sKey === spulenLaden.key) { spulenKurz(); return; }
-  spulenLaden.key = sKey;
-  const ul = $('spulen'); ul.textContent = '';
-  if (!spulen.length) { ul.innerHTML = '<li class="leise">Keine ACE-Daten – Drucker nicht verbunden?</li>'; }
-  spulen.forEach((sp) => {
+  const forId = printerId;
+  try { d = await api(pq('/api/spools')); } catch { return; }
+  if (forId !== printerId) return;
+  spools = d.slots || [];
+  const sKey = JSON.stringify([lang(), d.slots, d.bookings]);
+  if (sKey === spoolsLoad.key) { spoolsShort(); return; }
+  spoolsLoad.key = sKey;
+  const ul = $('spools'); ul.textContent = '';
+  if (!spools.length) listMessage(ul, t('spools.noData'));
+  spools.forEach((sp) => {
     const li = document.createElement('li');
-    const kopf = document.createElement('div'); kopf.innerHTML = '<strong></strong> <span class="leise"></span>';
-    kopf.querySelector('strong').textContent = `${fachName(sp.fach)} · ${sp.belegt ? sp.material : 'leer'}`;
-    kopf.querySelector('span').textContent = sp.sku ? `(${sp.sku})` : '';
-    li.append(farbfleck(sp.belegt ? sp.farbe : '#00000000'), kopf);
-    if (sp.belegt && sp.rest_g !== undefined) {
+    const head = document.createElement('div'); const strong = document.createElement('strong'); const sku = document.createElement('span'); sku.className = 'muted';
+    head.append(strong, ' ', sku);
+    strong.textContent = `${slotName(sp.slot)} · ${sp.occupied ? sp.material : t('spools.empty')}`;
+    sku.textContent = sp.sku ? `(${sp.sku})` : '';
+    li.append(swatch(sp.occupied ? sp.color : '#00000000'), head);
+    if (sp.occupied && sp.remaining_g !== undefined) {
       const info = document.createElement('div');
-      const b = document.createElement('div'); b.className = 'balken' + (sp.rest_prozent < 15 ? ' knapp' : '');
-      const fuell = document.createElement('div'); fuell.style.width = `${Math.max(0, Math.min(100, sp.rest_prozent))}%`; b.appendChild(fuell);
-      b.setAttribute('role', 'meter'); b.setAttribute('aria-valuemin', '0'); b.setAttribute('aria-valuemax', '100'); b.setAttribute('aria-valuenow', String(sp.rest_prozent)); b.setAttribute('aria-label', `Rest ${fachName(sp.fach)}`);
-      const t = document.createElement('span');
-      t.textContent = `Rest ${Math.round(sp.rest_g)} g von ${Math.round(sp.gewicht_g)} g (${sp.rest_prozent} %) · verbraucht ${Math.round(sp.verbraucht_g)} g${sp.seit ? ' seit ' + sp.seit : ''}`;
-      info.append(b, t); li.appendChild(info);
-      const k = document.createElement('div'); k.className = 'knoepfe';
-      const g = document.createElement('button'); g.type = 'button'; g.textContent = 'Spulengewicht';
+      const b = document.createElement('div'); b.className = 'bar' + (sp.remaining_pct < 15 ? ' low' : '');
+      const fill = document.createElement('div'); fill.style.width = `${Math.max(0, Math.min(100, sp.remaining_pct))}%`; b.appendChild(fill);
+      b.setAttribute('role', 'meter'); b.setAttribute('aria-valuemin', '0'); b.setAttribute('aria-valuemax', '100'); b.setAttribute('aria-valuenow', String(sp.remaining_pct)); b.setAttribute('aria-label', t('spools.remainingOf', { slot: slotName(sp.slot) }));
+      const s = document.createElement('span');
+      s.textContent = t('spools.detail', { rest: grams(sp.remaining_g), weight: grams(sp.weight_g), pct: num(sp.remaining_pct), used: grams(sp.used_g) }) + (sp.since ? ' ' + t('spools.since', { date: fmtDate(sp.since) }) : '');
+      info.append(b, s); li.appendChild(info);
+      const k = document.createElement('div'); k.className = 'buttons';
+      const g = document.createElement('button'); g.type = 'button'; g.textContent = t('spools.weight');
       g.onclick = async () => {
-        const v = prompt(`Startgewicht der Spule in ${fachName(sp.fach)} (Gramm Filament, ohne Spulenkörper)`, String(Math.round(sp.gewicht_g)));
+        const v = prompt(t('spools.weightPrompt', { slot: slotName(sp.slot) }), String(Math.round(sp.weight_g)));
         if (!v) return;
-        try { await api(dq(`/api/spulen/${sp.fach}/gewicht`), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gramm: Number(v) }) }); spulenLaden(); } catch (e) { alert(e.message); }
+        try { await api(pq(`/api/spools/${sp.slot}/weight`), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ grams: Number(v.replace(',', '.')) }) }); spoolsLoad(); } catch (e) { alert(e.message); }
       };
-      const n = document.createElement('button'); n.type = 'button'; n.textContent = 'Neue Spule';
+      const n = document.createElement('button'); n.type = 'button'; n.textContent = t('spools.new');
       n.onclick = async () => {
-        if (!confirm(`${fachName(sp.fach)}: Neue, volle Spule eingelegt? Der Verbrauch wird auf 0 gesetzt.`)) return;
-        try { await api(dq(`/api/spulen/${sp.fach}/neu`), { method: 'POST' }); spulenLaden(); } catch (e) { alert(e.message); }
+        if (!confirm(t('spools.newConfirm', { slot: slotName(sp.slot) }))) return;
+        try { await api(pq(`/api/spools/${sp.slot}/new`), { method: 'POST' }); spoolsLoad(); } catch (e) { alert(e.message); }
       };
       k.append(g, n); li.appendChild(k);
     }
     ul.appendChild(li);
   });
-  spulenKurz();
-  buchungenZeigen(d);
-  // Farbwahl nur neu zeichnen, wenn sich etwas geaendert hat (kein Flackern beim 10-s-Abruf)
-  const belegt = spulen.filter((sp) => sp.belegt);
-  const key = JSON.stringify(belegt.map((sp) => [sp.fach, sp.material, sp.farbe, Math.round(sp.rest_g ?? -1)]));
-  if (key === farbKey) return;
-  farbKey = key;
-  const fw = $('farbwahl'); fw.textContent = '';
-  if (!belegt.length) { fw.innerHTML = '<span class="leise">Keine Spulen erkannt.</span>'; return; }
-  belegt.forEach((sp) => {
-    const b = document.createElement('button'); b.type = 'button'; b.className = 'wahl fach'; b.setAttribute('role', 'radio');
-    b.dataset.fach = sp.fach; b.setAttribute('aria-checked', sp.fach === gewaehltesFach ? 'true' : 'false');
-    const t = document.createElement('span'); t.textContent = `${fachKurz(sp.fach)} · ${sp.material}${sp.rest_g !== undefined ? ' · ' + Math.round(sp.rest_g) + ' g' : ''}`;
-    b.append(farbfleck(sp.farbe), t);
-    b.setAttribute('aria-label', `${t.textContent} (${fachName(sp.fach)}), Farbe ${sp.farbe}`);
-    b.onclick = () => fachWaehlen(sp.fach);
+  spoolsShort();
+  bookingsShow(d);
+  // Draw the colour choice again only if something changed (no flicker with the 10 s poll)
+  const occupied = spools.filter((sp) => sp.occupied);
+  const key = JSON.stringify([lang(), occupied.map((sp) => [sp.slot, sp.material, sp.color, Math.round(sp.remaining_g ?? -1)])]);
+  if (key === colorKey) return;
+  colorKey = key;
+  const fw = $('slot-choice'); fw.textContent = '';
+  if (!occupied.length) { const s = document.createElement('span'); s.className = 'muted'; s.textContent = t('spools.none'); fw.appendChild(s); return; }
+  occupied.forEach((sp) => {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'choice slot'; b.setAttribute('role', 'radio');
+    b.dataset.slot = sp.slot; b.setAttribute('aria-checked', sp.slot === chosenSlot ? 'true' : 'false');
+    const s = document.createElement('span'); s.textContent = `${slotShort(sp.slot)} · ${sp.material}${sp.remaining_g !== undefined ? ' · ' + grams(sp.remaining_g) : ''}`;
+    b.append(swatch(sp.color), s);
+    b.setAttribute('aria-label', t('spools.choiceLabel', { text: s.textContent, slot: slotName(sp.slot), color: sp.color }));
+    b.onclick = () => slotChoose(sp.slot);
     fw.appendChild(b);
   });
-  if (gewaehltesFach === null || !belegt.some((sp) => sp.fach === gewaehltesFach)) fachWaehlen(belegt[0].fach, false);
-  else { mehrfarbZeichnen(); farbeSetzen(); }
+  if (chosenSlot === null || !occupied.some((sp) => sp.slot === chosenSlot)) slotChoose(occupied[0].slot, false);
+  else { multicolorDraw(); colorApply(); }
 }
-// Naechster Abruf erst 2 s nach dem Ende des vorigen; bei verborgener Seite Pause
-async function takt() { if (!document.hidden) await druckerAbfragen(); setTimeout(takt, 2000); }
-setTimeout(takt, 2000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) druckerAbfragen(); });
-// Pfeiltasten in Auswahlgruppen (role=radio), nur sichtbare Knoepfe
+// Next poll only 2 s after the previous one ended; paused while the page is hidden
+async function tick() { if (!document.hidden) await printerPoll(); setTimeout(tick, 2000); }
+setTimeout(tick, 2000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) printerPoll(); });
+// Arrow keys in choice groups (role=radio), visible buttons only
 document.addEventListener('keydown', (e) => {
   const r = e.target.closest?.('[role=radio]'); if (!r || !/^Arrow(Left|Right|Up|Down)$/.test(e.key)) return;
   const g = r.closest('[role=radiogroup]'); if (!g) return;
-  const alle = [...g.querySelectorAll('[role=radio]')].filter((x) => x.offsetParent);
-  const n = alle[(alle.indexOf(r) + (/Right|Down/.test(e.key) ? 1 : -1) + alle.length) % alle.length];
+  const all = [...g.querySelectorAll('[role=radio]')].filter((x) => x.offsetParent);
+  const n = all[(all.indexOf(r) + (/Right|Down/.test(e.key) ? 1 : -1) + all.length) % all.length];
   e.preventDefault(); n.focus(); n.click();
 });
-for (const [id, aktion, frage] of [['d-pause', 'pause'], ['d-weiter', 'resume'], ['d-stopp', 'stop', 'Druck wirklich abbrechen?']]) {
+for (const [id, action, question] of [['p-pause', 'pause'], ['p-resume', 'resume'], ['p-stop', 'stop', 'printer.stopConfirm']]) {
   $(id).onclick = async () => {
-    const fuer = $('k-drucker').dataset.fuer;
-    if (!fuer || fuer !== druckerId) return;   // Anzeige gehoert noch zum vorigen Drucker
-    if (frage && !confirm(druckerListe.length > 1 ? `${frage.replace('?', '')} („${druckerName(fuer)}“)?` : frage)) return;
-    try { await api(dq(`/api/drucker/befehl/${aktion}`, fuer), { method: 'POST' }); druckerAbfragen(); } catch (e) { alert(e.message); }
+    const forId = $('printer-card').dataset.for;
+    if (!forId || forId !== printerId) return;   // the view still belongs to the previous printer
+    if (question && !confirm(printerList.length > 1 ? t(question + 'On', { printer: printerName(forId) }) : t(question))) return;
+    try { await api(pq(`/api/printer/command/${action}`, forId), { method: 'POST' }); printerPoll(); } catch (e) { alert(e.message); }
   };
 }
-let spieler = null;
-$('k-kamera').addEventListener('toggle', () => {
-  const v = $('kamera');
-  if (!$('k-kamera').open) { if (spieler) { spieler.destroy(); spieler = null; } v.hidden = true; return; }
-  if (!druckerDa) { $('kamera-text').textContent = 'Drucker ist nicht verbunden.'; return; }
-  if (!window.mpegts || !mpegts.isSupported()) { $('kamera-text').textContent = 'Dieser Browser kann den Kamerastrom nicht abspielen (unter iOS fehlt die nötige Schnittstelle).'; return; }
-  spieler = mpegts.createPlayer({ type: 'flv', isLive: true, url: `${location.origin}${dq('/api/drucker/kamera')}` }, { enableStashBuffer: false });
-  spieler.attachMediaElement(v); spieler.load(); v.hidden = false; $('kamera-text').textContent = '';
-  spieler.play().catch(() => {});
+let player = null;
+function cameraTextDefault() { if (!$('f-camera').open) $('camera-text').textContent = t('camera.hint'); }
+$('f-camera').addEventListener('toggle', () => {
+  const v = $('camera');
+  if (!$('f-camera').open) { if (player) { player.destroy(); player = null; } v.hidden = true; return; }
+  if (!printerReady) { $('camera-text').textContent = t('camera.notConnected'); return; }
+  if (!window.mpegts || !mpegts.isSupported()) { $('camera-text').textContent = t('camera.unsupported'); return; }
+  player = mpegts.createPlayer({ type: 'flv', isLive: true, url: `${location.origin}${pq('/api/printer/camera')}` }, { enableStashBuffer: false });
+  player.attachMediaElement(v); player.load(); v.hidden = false; $('camera-text').textContent = '';
+  player.play().catch(() => {});
 });
 
-// --- Uebersicht (1.12.0); wahlZeichnen ist der alte Name aus dem Umschalter und zeichnet die Karten: eine Karte je Drucker mit gezeichnetem Bild; Tippen klappt die Details auf und zu ---
-let alleStand = {};
-let detailsOffen = (() => { try { return localStorage.getItem('details') !== '0'; } catch { return true; } })();
-const BILD_TEXT = { druckt: 'Druckt', heizt: 'Heizt auf', pause: 'Pausiert', fertig: 'Fertig', bereit: 'Bereit', getrennt: 'Getrennt', unbekannt: 'Wird abgefragt' };
-const PLAKETTE = { druckt: 'druckt', heizt: 'druckt', pause: 'pause', fertig: 'fertig', bereit: 'bereit', getrennt: 'getrennt', unbekannt: '' };
+// --- Overview (1.12.0): one card per printer with a drawn picture; tapping opens and closes the details ---
+let allState = {};
+let detailsOpen = store.get('details') !== '0';
+const CARD_CLASS = { printing: 'printing', heating: 'printing', paused: 'paused', done: 'done', ready: 'ready', offline: 'offline', unknown: '' };
+const cardText = (art) => t(`card.${art}`);
 const rgbHex = (c) => (Array.isArray(c) ? '#' + c.slice(0, 3).map((x) => Math.max(0, Math.min(255, Number(x) | 0)).toString(16).padStart(2, '0')).join('') : '#9ca3af');
-function bildZustand(s) {
-  if (!s) return 'unbekannt';
-  if (!s.verbunden) return 'getrennt';
-  const z = s.zustand || '';
-  if (z === 'paused' || z === 'pause') return 'pause';
-  if (z === 'finished' || z === 'complete') return 'fertig';
-  if (z === 'preheating') return 'heizt';
-  if (z === 'printing' || z === 'busy') return 'druckt';
+function pictureState(s) {
+  if (!s) return 'unknown';
+  if (!s.connected) return 'offline';
+  const z = s.state || '';
+  if (z === 'paused' || z === 'pause') return 'paused';
+  if (z === 'finished' || z === 'complete') return 'done';
+  if (z === 'preheating') return 'heating';
+  if (z === 'printing' || z === 'busy') return 'printing';
   const warm = (w) => Array.isArray(w) && Number(w[1]) > 0 && Number(w[0]) < Number(w[1]) - 3;
-  return warm(s.duese) || warm(s.bett) ? 'heizt' : 'bereit';
+  return warm(s.nozzle) || warm(s.bed) ? 'heating' : 'ready';
 }
-// Eigene, vereinfachte Zeichnung im Stil des Kobra S1 (nach Produktfotos): silbernes Gehaeuse mit runden Ecken,
-// dunkel getoente Tuer mit Griff rechts, Doppelschiene oben (CoreXY) mit silbernem Kopf, Bildschirm oben rechts auf
-// dem Gehaeuse. Darueber je ACE-Einheit eine Zeile: dunkles Gehaeuse, getoente Haube, vier Spulen von vorn als
-// farbige Streifen, orange Riegel. Beim Drucken senkt sich das Bett und das Teil waechst (Stil .tisch/.teil).
-function druckerBild(s, art) {
-  const einheiten = ((s && s.einheiten) || []).slice(0, 4);
-  const faecher = (s && s.faecher) || [];
-  const geladen = s && Number.isInteger(s.geladen) ? s.geladen : null;
-  const aktiv = faecher.find((f) => f.index === geladen);
-  const teilFarbe = aktiv ? rgbHex(aktiv.color) : 'var(--akzent)';
+// Own simplified drawing in the style of the Kobra S1 (after product photos): silver case with rounded corners,
+// dark tinted door with handle on the right, double rail at the top (CoreXY) with a silver head, screen at the top right on
+// the case. Above it one row per ACE unit: dark body, tinted hood, four spools seen from the front as
+// coloured bars, orange latches. While printing the bed lowers and the part grows (style .table/.part).
+function printerPicture(s, art) {
+  const units = ((s && s.units) || []).slice(0, 4);
+  const slots = (s && s.slots) || [];
+  const loaded = s && Number.isInteger(s.loaded) ? s.loaded : null;
+  const act = slots.find((f) => f.index === loaded);
+  const partColor = act ? rgbHex(act.color) : 'var(--accent)';
   const uid = String((s && s.id) || 'x').replace(/[^\w-]/g, '');
-  const H = 50, oy = Math.max(18, 2 + einheiten.length * H), p = (y) => oy + y;
+  const H = 50, oy = Math.max(18, 2 + units.length * H), p = (y) => oy + y;
   let ace = '', defs = '';
-  // oberste Zeile = letzte Einheit, ACE 1 steht direkt auf dem Drucker
-  einheiten.forEach((e, k) => {
-    const y = 2 + (einheiten.length - 1 - k) * H;
-    let spulen = '';
+  // top row = last unit, ACE 1 stands directly on the printer
+  units.forEach((e, k) => {
+    const y = 2 + (units.length - 1 - k) * H;
+    let reels = '';
     for (let n = 0; n < 4; n++) {
-      const idx = Number(e.id) * 4 + n, f = faecher.find((x) => x.index === idx);
+      const idx = Number(e.id) * 4 + n, f = slots.find((x) => x.index === idx);
       const x = 17 + n * 23, cid = `sp-${uid}-${idx}`;
       defs += `<clipPath id="${cid}"><rect x="${x}" y="${y + 8}" width="17" height="18" rx="3"/></clipPath>`;
-      spulen += `<g class="spule${idx === geladen ? ' aktiv' : ''}${f ? '' : ' leer'}"><rect x="${x}" y="${y + 8}" width="17" height="18" rx="3" fill="${f ? rgbHex(f.color) : 'none'}" class="koerper"/>`
-        + (f ? `<g clip-path="url(#${cid})"><g class="wicklung">${[-4, 2, 8, 14, 20].map((d) => `<rect x="${x}" y="${y + 8 + d}" width="17" height="1.2"/>`).join('')}</g></g>` : '')
-        + `<rect x="${x + 6.5}" y="${y + 28}" width="4" height="3" rx="1" class="riegel"/></g>`;
+      reels += `<g class="spool${idx === loaded ? ' active' : ''}${f ? '' : ' empty'}"><rect x="${x}" y="${y + 8}" width="17" height="18" rx="3" fill="${f ? rgbHex(f.color) : 'none'}" class="body"/>`
+        + (f ? `<g clip-path="url(#${cid})"><g class="winding">${[-4, 2, 8, 14, 20].map((d) => `<rect x="${x}" y="${y + 8 + d}" width="17" height="1.2"/>`).join('')}</g></g>` : '')
+        + `<rect x="${x + 6.5}" y="${y + 28}" width="4" height="3" rx="1" class="latch"/></g>`;
     }
-    const wellen = e.trocknet ? `<g class="wellen">${[28, 51, 74, 97].map((x) => `<path d="M${x} ${y + 24} q2 -3 0 -6 q-2 -3 0 -6"/>`).join('')}</g>` : '';
-    ace += `<g class="ace${e.trocknet ? ' trocknet' : ''}"><rect x="10" y="${y + 28}" width="100" height="20" rx="5" class="ace-koerper"/>`
-      + `<rect x="10" y="${y}" width="100" height="32" rx="9" class="haube"/><rect x="14" y="${y + 5}" width="92" height="24" rx="4" class="fenster"/>`
-      + `${spulen}<rect x="52" y="${y + 36}" width="16" height="5" rx="2.5" class="silber"/>${wellen}</g>`;
+    const waves = e.drying ? `<g class="waves">${[28, 51, 74, 97].map((x) => `<path d="M${x} ${y + 24} q2 -3 0 -6 q-2 -3 0 -6"/>`).join('')}</g>` : '';
+    ace += `<g class="ace${e.drying ? ' drying' : ''}"><rect x="10" y="${y + 28}" width="100" height="20" rx="5" class="ace-body"/>`
+      + `<rect x="10" y="${y}" width="100" height="32" rx="9" class="hood"/><rect x="14" y="${y + 5}" width="92" height="24" rx="4" class="window"/>`
+      + `${reels}<rect x="52" y="${y + 36}" width="16" height="5" rx="2.5" class="silver"/>${waves}</g>`;
   });
-  const symbol = art === 'pause' ? `<g class="symbol"><rect x="51" y="${p(48)}" width="7" height="20" rx="1.5"/><rect x="62" y="${p(48)}" width="7" height="20" rx="1.5"/></g>`
-    : art === 'fertig' ? `<path class="haken" d="M46 ${p(60)} l9 9 l18 -18"/>` : '';
-  return `<svg class="dbild ${art}" viewBox="0 0 120 ${oy + 114}" aria-hidden="true" focusable="false"><defs>${defs}</defs>${ace}`
-    + `<rect x="6" y="${p(0)}" width="108" height="112" rx="11" class="gehaeuse"/><rect x="13" y="${p(8)}" width="94" height="96" rx="6" class="tuer"/>`
-    + `<g class="tisch"><rect x="46" y="${p(-12)}" width="28" height="48" rx="1.5" class="teil" fill="${teilFarbe}"/><rect x="18" y="${p(36)}" width="84" height="4" rx="1" class="bett"/></g>`
-    + `<rect x="17" y="${p(16)}" width="86" height="2" rx="1" class="schiene"/><rect x="17" y="${p(23)}" width="86" height="2" rx="1" class="schiene"/>`
-    + `<g class="kopf"><rect x="20" y="${p(13)}" width="16" height="15" rx="2.5" class="kopfkoerper"/><circle cx="28" cy="${p(19.5)}" r="3.2" class="linse"/>`
-    + `<rect x="20" y="${p(26)}" width="16" height="3" rx="1" class="kopfrot"/><path d="M25 ${p(29)} h6 l-3 4 z" class="duese"/></g>`
-    + `<rect x="13" y="${p(8)}" width="94" height="96" rx="6" class="glas"/><rect x="101" y="${p(48)}" width="4" height="17" rx="2" class="silber"/>`
-    + `${symbol}<rect x="34" y="${p(-3)}" width="14" height="3" rx="1.5" class="silber"/>`
-    + `<rect x="94" y="${p(-2)}" width="6" height="3" rx="1" class="silber"/><rect x="78" y="${p(-17)}" width="30" height="16" rx="3" class="schirm-rand"/>`
-    + `<rect x="80" y="${p(-15)}" width="26" height="12" rx="2" class="schirm"/><rect x="82" y="${p(-13)}" width="9" height="2" rx="1" class="schirm-status"/></svg>`;
+  const symbol = art === 'paused' ? `<g class="symbol"><rect x="51" y="${p(48)}" width="7" height="20" rx="1.5"/><rect x="62" y="${p(48)}" width="7" height="20" rx="1.5"/></g>`
+    : art === 'done' ? `<path class="check-mark" d="M46 ${p(60)} l9 9 l18 -18"/>` : '';
+  return `<svg class="pimg ${art}" viewBox="0 0 120 ${oy + 114}" aria-hidden="true" focusable="false"><defs>${defs}</defs>${ace}`
+    + `<rect x="6" y="${p(0)}" width="108" height="112" rx="11" class="case"/><rect x="13" y="${p(8)}" width="94" height="96" rx="6" class="door"/>`
+    + `<g class="table"><rect x="46" y="${p(-12)}" width="28" height="48" rx="1.5" class="part" fill="${partColor}"/><rect x="18" y="${p(36)}" width="84" height="4" rx="1" class="bed"/></g>`
+    + `<rect x="17" y="${p(16)}" width="86" height="2" rx="1" class="rail"/><rect x="17" y="${p(23)}" width="86" height="2" rx="1" class="rail"/>`
+    + `<g class="head"><rect x="20" y="${p(13)}" width="16" height="15" rx="2.5" class="head-body"/><circle cx="28" cy="${p(19.5)}" r="3.2" class="lens"/>`
+    + `<rect x="20" y="${p(26)}" width="16" height="3" rx="1" class="head-red"/><path d="M25 ${p(29)} h6 l-3 4 z" class="nozzle"/></g>`
+    + `<rect x="13" y="${p(8)}" width="94" height="96" rx="6" class="glass"/><rect x="101" y="${p(48)}" width="4" height="17" rx="2" class="silver"/>`
+    + `${symbol}<rect x="34" y="${p(-3)}" width="14" height="3" rx="1.5" class="silver"/>`
+    + `<rect x="94" y="${p(-2)}" width="6" height="3" rx="1" class="silver"/><rect x="78" y="${p(-17)}" width="30" height="16" rx="3" class="screen-rim"/>`
+    + `<rect x="80" y="${p(-15)}" width="26" height="12" rx="2" class="screen"/><rect x="82" y="${p(-13)}" width="9" height="2" rx="1" class="screen-status"/></svg>`;
 }
-function wahlZeichnen() {
-  const box = $('uebersicht');
-  setzen('geraet', druckerListe.length === 1 ? druckerListe[0].name : (druckerListe.length ? '' : 'Kein Drucker'));
-  $('k-drucker').hidden = druckerListe.length > 0 && !detailsOffen;
-  box.hidden = !druckerListe.length;
+function overviewDraw() {
+  const box = $('overview');
+  setText('device', printerList.length === 1 ? printerList[0].name : (printerList.length ? '' : t('header.noPrinter')));
+  $('printer-card').hidden = printerList.length > 0 && !detailsOpen;
+  box.hidden = !printerList.length;
   if (box.hidden) return;
-  const ids = druckerListe.map((d) => `${d.id}:${d.name}`).join('|');
+  const ids = printerList.map((d) => `${d.id}:${d.name}`).join('|');
   if (box.dataset.ids !== ids) {
-    const fokus = box.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+    const focus = box.contains(document.activeElement) ? document.activeElement.dataset.id : null;
     box.dataset.ids = ids; box.textContent = '';
-    druckerListe.forEach((d) => {
-      const b = document.createElement('button'); b.type = 'button'; b.className = 'd-karte'; b.dataset.id = d.id;
-      b.setAttribute('aria-controls', 'k-drucker');
-      b.innerHTML = '<span class="d-bild"></span><span class="d-text"><strong class="d-name"></strong><span class="plakette"><span class="punkt" aria-hidden="true"></span><span class="d-z"></span></span>'
-        + '<span class="d-info leise"></span></span><span class="d-pfeil" aria-hidden="true">▾</span><span class="d-balken" aria-hidden="true" hidden><span></span></span>';
-      b.querySelector('.d-name').textContent = d.name;
-      b.onclick = () => karteGewaehlt(d.id);
+    printerList.forEach((d) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'p-card'; b.dataset.id = d.id;
+      b.setAttribute('aria-controls', 'printer-card');
+      b.innerHTML = '<span class="p-img"></span><span class="p-text"><strong class="p-name"></strong><span class="badge"><span class="dot" aria-hidden="true"></span><span class="p-label"></span></span>'
+        + '<span class="p-info muted"></span></span><span class="p-arrow" aria-hidden="true">▾</span><span class="p-bar" aria-hidden="true" hidden><span></span></span>';
+      b.querySelector('.p-name').textContent = d.name;
+      b.onclick = () => cardChosen(d.id);
       box.appendChild(b);
-      if (fokus === d.id) b.focus();
+      if (focus === d.id) b.focus();
     });
   }
-  box.querySelectorAll('.d-karte').forEach((b) => karteAktualisieren(b, alleStand[b.dataset.id]));
-  if (!$('bewegung')) {
-    const k = document.createElement('button'); k.type = 'button'; k.id = 'bewegung'; k.className = 'leise-knopf';
-    k.onclick = () => { still = !still; try { localStorage.setItem('still', still ? '1' : '0'); } catch { /* ohne Speicher */ } stillSetzen(); };
-    box.after(k); stillSetzen();
+  box.querySelectorAll('.p-card').forEach((b) => cardUpdate(b, allState[b.dataset.id]));
+  if (!$('motion')) {
+    const k = document.createElement('button'); k.type = 'button'; k.id = 'motion'; k.className = 'text-btn';
+    k.onclick = () => { motionPaused = !motionPaused; store.set('motionPaused', motionPaused ? '1' : '0'); motionSet(); };
+    box.after(k);
   }
+  motionSet();
 }
-const kartenZustand = {};
-function karteAktualisieren(b, s) {
-  const id = b.dataset.id, art = bildZustand(s), gewaehlt = id === druckerId;
-  // Wechsel eines anderen Druckers ansagen (der gewaehlte wird ueber die Detailkarte angesagt)
-  if (s && kartenZustand[id] && kartenZustand[id] !== art && !gewaehlt && art !== 'unbekannt') $('d-ansage').textContent = `${druckerName(id)}: ${BILD_TEXT[art] || art}`;
-  if (s) kartenZustand[id] = art;
-  b.classList.toggle('gewaehlt', gewaehlt);
-  b.setAttribute('aria-expanded', gewaehlt && detailsOffen ? 'true' : 'false');
-  if (gewaehlt) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
-  const p = Number(s && s.fortschritt);
-  const mitP = (art === 'druckt' || art === 'pause') && !isNaN(p);
-  const anteil = art === 'fertig' ? 1 : mitP ? Math.max(0, Math.min(100, p)) / 100 : 0;
-  // Bild nur neu aufbauen, wenn sich der Aufbau aendert; der Fortschritt laeuft ueber den Stil, damit die Animation nicht neu startet
-  const bild = b.querySelector('.d-bild');
-  const key = JSON.stringify([art, s && s.einheiten, s && s.faecher, s && s.geladen]);
-  if (bild.dataset.key !== key) { bild.dataset.key = key; bild.innerHTML = druckerBild(s, art); }
-  bild.querySelector('.teil').style.transform = `scaleY(${anteil})`;
-  bild.querySelector('.tisch').style.transform = `translateY(${48 * anteil}px)`;
-  const zt = (BILD_TEXT[art] || art) + (mitP ? ` ${Math.round(p)} %` : '');
-  const pl = b.querySelector('.plakette'), kl = `plakette ${PLAKETTE[art] || ''}`.trim();
+const cardStates = {};
+function cardUpdate(b, s) {
+  const id = b.dataset.id, art = pictureState(s), chosen = id === printerId;
+  // announce a change of another printer (the chosen one is announced through the detail card)
+  if (s && cardStates[id] && cardStates[id] !== art && !chosen && art !== 'unknown') $('announce').textContent = `${printerName(id)}: ${cardText(art)}`;
+  if (s) cardStates[id] = art;
+  b.classList.toggle('selected', chosen);
+  b.setAttribute('aria-expanded', chosen && detailsOpen ? 'true' : 'false');
+  if (chosen) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+  const p = Number(s && s.progress);
+  const withP = (art === 'printing' || art === 'paused') && !isNaN(p);
+  const share = art === 'done' ? 1 : withP ? Math.max(0, Math.min(100, p)) / 100 : 0;
+  // rebuild the picture only when its structure changes; progress runs through the style so the animation does not restart
+  const pic = b.querySelector('.p-img');
+  const key = JSON.stringify([art, s && s.units, s && s.slots, s && s.loaded]);
+  if (pic.dataset.key !== key) { pic.dataset.key = key; pic.innerHTML = printerPicture(s, art); }
+  pic.querySelector('.part').style.transform = `scaleY(${share})`;
+  pic.querySelector('.table').style.transform = `translateY(${48 * share}px)`;
+  const st = cardText(art) + (withP ? ` ${num(Math.round(p))} %` : '');
+  const pl = b.querySelector('.badge'), kl = `badge ${CARD_CLASS[art] || ''}`.trim();
   if (pl.className !== kl) pl.className = kl;
-  const z = b.querySelector('.d-z'); if (z.textContent !== zt) z.textContent = zt;
+  const z = b.querySelector('.p-label'); if (z.textContent !== st) z.textContent = st;
   let info = '';
-  if (s && s.verbunden) {
-    const rest = Number(s.rest_min), grad = (w) => (Array.isArray(w) && w[0] != null ? `${w[0]}${Number(w[1]) > 0 ? ' / ' + w[1] : ''} °C` : '–');
-    if (mitP && rest > 0) info = `noch ${zeitText(rest * 60)} · fertig ${fertigUm(rest)}`;
-    else if (art === 'heizt') info = `Düse ${grad(s.duese)} · Bett ${grad(s.bett)}`;
-    else if (art === 'fertig') info = (s.datei || '').replace(/\.gcode(\.3mf)?$/i, '') || 'Druck abgeschlossen';
-    const e = s.einheiten || [];
-    const ace = e.length ? (e.length > 1 ? `${e.length} ACE` : 'ACE') + (e.some((x) => x.trocknet) ? ' trocknet' : '') : '';
+  if (s && s.connected) {
+    const rest = Number(s.remaining_min), degs = (w) => (Array.isArray(w) && w[0] != null ? `${num(w[0])}${Number(w[1]) > 0 ? ' / ' + num(w[1]) : ''} °C` : '–');
+    if (withP && rest > 0) info = t('card.infoRemaining', { time: timeText(rest * 60), at: finishAt(rest) });
+    else if (art === 'heating') info = t('card.infoHeating', { nozzle: degs(s.nozzle), bed: degs(s.bed) });
+    else if (art === 'done') info = (s.file || '').replace(/\.gcode(\.3mf)?$/i, '') || t('card.infoDone');
+    const e = s.units || [];
+    const ace = e.length ? (e.length > 1 ? `${e.length} ACE` : 'ACE') + (e.some((x) => x.drying) ? ' ' + t('card.drying') : '') : '';
     info = [info, ace].filter(Boolean).join(' · ');
-  } else if (s) info = 'Keine Verbindung';
-  const i = b.querySelector('.d-info'); if (i.textContent !== info) i.textContent = info;
-  const bal = b.querySelector('.d-balken'); bal.hidden = !mitP; bal.firstChild.style.width = `${anteil * 100}%`;
+  } else if (s) info = t('card.noConnection');
+  const i = b.querySelector('.p-info'); if (i.textContent !== info) i.textContent = info;
+  const bar = b.querySelector('.p-bar'); bar.hidden = !withP; bar.firstChild.style.width = `${share * 100}%`;
 }
-let still = (() => { try { return localStorage.getItem('still') === '1'; } catch { return false; } })();
-function stillSetzen() {
-  document.body.classList.toggle('still', still);
-  const k = $('bewegung'); if (!k) return;
-  k.setAttribute('aria-pressed', String(still)); k.textContent = still ? 'Bewegung fortsetzen' : 'Bewegung anhalten';
+let motionPaused = store.get('motionPaused', 'still') === '1';
+function motionSet() {
+  document.body.classList.toggle('motion-paused', motionPaused);
+  const k = $('motion'); if (!k) return;
+  k.setAttribute('aria-pressed', String(motionPaused)); k.textContent = motionPaused ? t('motion.resume') : t('motion.pause');
 }
-function karteGewaehlt(id) {
-  const anderer = id !== druckerId;
-  detailsOffen = anderer ? true : !detailsOffen;
-  try { localStorage.setItem('details', detailsOffen ? '1' : '0'); } catch { /* ohne Speicher */ }
-  if (anderer) druckerWechseln(id); else wahlZeichnen();
+function cardChosen(id) {
+  const other = id !== printerId;
+  detailsOpen = other ? true : !detailsOpen;
+  store.set('details', detailsOpen ? '1' : '0');
+  if (other) printerSwitch(id); else overviewDraw();
 }
-let alleNr = 0;
-async function alleAbfragen() {
-  const nr = ++alleNr;
+let allNr = 0;
+async function allPoll() {
+  const nr = ++allNr;
   let l;
-  try { l = await api('/api/drucker/alle', { signal: AbortSignal.timeout(5000) }); } catch { return; }   // naechster Takt
-  if (nr !== alleNr) return;
-  alleStand = Object.fromEntries(l.map((x) => [x.id, x]));
-  // Liste in einem anderen Tab geaendert: uebernehmen, bei Wegfall auf den ersten Drucker wechseln
-  if (l.map((x) => `${x.id}:${x.name}`).join('|') !== druckerListe.map((d) => `${d.id}:${d.name}`).join('|')) {
-    druckerListe = l.map((x) => ({ id: x.id, name: x.name }));
-    if (druckerListe.length && !druckerListe.some((d) => d.id === druckerId)) { druckerWechseln(druckerListe[0].id); return; }
+  try { l = await api('/api/printers', { signal: AbortSignal.timeout(5000) }); } catch { return; }   // next tick
+  if (nr !== allNr) return;
+  allState = Object.fromEntries(l.map((x) => [x.id, x]));
+  // list changed in another tab: take it over, switch to the first printer if the chosen one is gone
+  if (l.map((x) => `${x.id}:${x.name}`).join('|') !== printerList.map((d) => `${d.id}:${d.name}`).join('|')) {
+    printerList = l.map((x) => ({ id: x.id, name: x.name }));
+    if (printerList.length && !printerList.some((d) => d.id === printerId)) { printerSwitch(printerList[0].id); return; }
   }
-  wahlZeichnen();
+  overviewDraw();
 }
-async function druckerWechseln(id) {
-  if (!druckerListe.some((d) => d.id === id) || id === druckerId) return;
-  druckerId = id;
-  try { localStorage.setItem('drucker', id); } catch { /* ohne Speicher */ }
-  // Anzeige des alten Druckers verwerfen, bis die neuen Werte da sind
-  aceFaecher = []; spulen = []; aktivesFach = null; druckerDa = false; letzterZustand = '';
-  $('spulen-kurz').dataset.key = ''; farbKey = ''; spulenLaden.key = null;
-  druckerLeeren('Wird abgefragt …');
-  if ($('k-kamera').open) $('k-kamera').open = false;   // Strom des alten Druckers beenden
-  $('d-ansage').textContent = `${druckerName(id)} gewählt.`;
-  wahlZeichnen();
-  spulenZeit = 0;
-  await druckerAbfragen();
-  setTimeout(druckerAbfragen, 400);   // falls gerade noch eine Abfrage des alten Druckers lief
-  if (!$('druckdialog').hidden && aktJob) druckDialog(aktJob);
+async function printerSwitch(id) {
+  if (!printerList.some((d) => d.id === id) || id === printerId) return;
+  printerId = id;
+  store.set('printer', id);
+  // drop the view of the old printer until the new values are there
+  aceSlots = []; spools = []; activeSlot = null; printerReady = false; lastState = '';
+  $('spools-short').dataset.key = ''; colorKey = ''; spoolsLoad.key = null;
+  printerClear(t('common.loading'));
+  if ($('f-camera').open) $('f-camera').open = false;   // end the stream of the old printer
+  $('announce').textContent = t('printer.chosen', { printer: printerName(id) });
+  overviewDraw();
+  spoolsTime = 0;
+  await printerPoll();
+  setTimeout(printerPoll, 400);   // in case a request for the old printer was still running
+  if (!$('print-dialog').hidden && curJob) printDialog(curJob);
 }
-function druckerLeeren(text) {
-  ['d-knoepfe', 'd-live', 'd-kacheln', 'd-zustand'].forEach((x) => { $(x).hidden = true; });
-  $('k-drucker').dataset.fuer = ''; letzterZustand = '';
-  $('d-status').hidden = false; $('d-status').textContent = text;
+function printerClear(text) {
+  ['p-buttons', 'p-live', 'p-tiles', 'p-state'].forEach((x) => { $(x).hidden = true; });
+  $('printer-card').dataset.for = ''; lastState = '';
+  $('p-status').hidden = false; $('p-status').textContent = text;
 }
-function faecherKey() { return JSON.stringify([druckerId, aceFaecher.map((a) => [a.index, a.farbe, a.typ])]); }
+function slotsKey() { return JSON.stringify([printerId, aceSlots.map((a) => [a.index, a.color, a.type])]); }
 
-laden().then(seiteZeigen);   // Aufruf mit #verlauf (Lesezeichen, Neuladen)
+// --- Language change (2.0.0): draw everything that was built in JavaScript again ---
+// texts shown until the first data from the server arrives
+function startTexts() {
+  $('p-status').textContent = t('common.loading');
+  $('spools-short').dataset.key = '';
+  listMessage($('spools-short'), t('common.loading'));
+  listMessage($('spools'), t('common.loading'));
+  const s = document.createElement('span'); s.className = 'muted'; s.textContent = t('spools.loading'); $('slot-choice').replaceChildren(s);
+}
+function langTexts() { dropSet(dropText); cameraTextDefault(); calibText(); pageTitle(); }
+startTexts(); langTexts();
+onLanguageChange(() => {
+  langTexts();
+  if (!options) { startTexts(); return; }
+  footerDraw(); profilesShow(false); adjustText(); multicolorDraw();
+  if (lastRec) recommendationShow(lastRec, true);
+  if (curJob && !$('result').hidden) resultFill(curJob);
+  if (!$('print-dialog').hidden && curJob) printDialog(curJob, true);
+  $('overview').dataset.ids = ''; overviewDraw();
+  colorKey = ''; spoolsLoad.key = null; historyLoad.key = null; $('spools-short').dataset.key = '';
+  lastState = ''; spoolsTime = 0; printerPoll();
+  if (onHistory()) historyLoad().catch(() => {});
+});
 
-// --- Einstellungen (1.11.0) ---
-const E = $('einstellungen');
-function hakenListe(ziel, liste, gewaehlt, wertId) {
-  ziel.textContent = '';
-  liste.forEach((x, i) => {
-    const l = document.createElement('label'); l.className = 'haken-zeile';
-    const c = document.createElement('input'); c.type = 'checkbox'; c.value = x.name; c.checked = gewaehlt.includes(x.name); c.id = `${ziel.id}-${i}`;
-    c.onchange = () => hakenWert(ziel, wertId);
-    l.append(c, ' ', x.name.replace(/^Anycubic /, '')); ziel.appendChild(l);
+load().then(pageShow);   // called with #history (bookmark, reload)
+
+// --- Settings (1.11.0) ---
+const S = $('settings');
+function checkList(target, list, chosen, valueId) {
+  target.textContent = '';
+  list.forEach((x, i) => {
+    const l = document.createElement('label'); l.className = 'check-row';
+    const c = document.createElement('input'); c.type = 'checkbox'; c.value = x.name; c.checked = chosen.includes(x.name); c.id = `${target.id}-${i}`;
+    c.onchange = () => checkCount(target, valueId);
+    l.append(c, ' ', x.name.replace(/^Anycubic /, '')); target.appendChild(l);
   });
-  hakenWert(ziel, wertId);
+  checkCount(target, valueId);
 }
-function hakenWert(ziel, wertId) { setzen(wertId, `· ${ziel.querySelectorAll('input:checked').length} gewählt`); }
-function auswahlListe(sel, liste, wert) {
+function checkCount(target, valueId) { setText(valueId, `· ${t('settings.selected', { n: num(target.querySelectorAll('input:checked').length) })}`); }
+function selectList(sel, list, value) {
   sel.textContent = '';
-  liste.forEach((x) => { const o = document.createElement('option'); o.value = x.name; o.textContent = x.name.replace(/^Anycubic /, ''); o.selected = x.name === wert; sel.appendChild(o); });
+  list.forEach((x) => { const o = document.createElement('option'); o.value = x.name; o.textContent = x.name.replace(/^Anycubic /, ''); o.selected = x.name === value; sel.appendChild(o); });
 }
-// Druckerliste (1.12.0): Zeilen mit Name und IP; Feldnamen drucker-<n>-name/-ip vom Server
-function druckerZeile(d, n) {
-  const box = document.createElement('div'); box.className = 'drucker-zeile'; box.dataset.id = d.id || '';
-  box.setAttribute('role', 'group'); box.setAttribute('aria-labelledby', `e-d-${n}-titel`);
-  const h = document.createElement('h3'); h.id = `e-d-${n}-titel`; h.textContent = `Drucker ${n + 1}`;
-  const ln = document.createElement('label'); ln.htmlFor = `e-d-${n}-name`; ln.textContent = 'Name';
-  const iname = document.createElement('input'); iname.id = `e-d-${n}-name`; iname.maxLength = 40; iname.value = d.name || ''; iname.autocomplete = 'off';
-  const li = document.createElement('label'); li.htmlFor = `e-d-${n}-ip`; li.textContent = 'IP-Adresse';
-  const ip = document.createElement('input'); ip.id = `e-d-${n}-ip`; ip.inputMode = 'url'; ip.autocomplete = 'off'; ip.spellcheck = false; ip.placeholder = 'z. B. 192.168.1.50'; ip.value = d.ip || '';
-  ip.setAttribute('aria-describedby', `e-ip-hinweis e-d-${n}-test-text`);
-  const zeile = document.createElement('div'); zeile.className = 'zeile-feld';
-  const test = document.createElement('button'); test.type = 'button'; test.textContent = 'Verbindung testen';
-  const weg = document.createElement('button'); weg.type = 'button'; weg.textContent = 'Entfernen'; weg.setAttribute('aria-label', `Drucker ${n + 1} entfernen`);
-  const tt = document.createElement('p'); tt.id = `e-d-${n}-test-text`; tt.className = 'hinweis'; tt.setAttribute('role', 'status');
+// Printer list (1.12.0): rows with name and IP; field ids printers-<n>-name/-ip from the server
+function printerRow(d, n) {
+  const box = document.createElement('div'); box.className = 'printer-row'; box.dataset.id = d.id || '';
+  box.setAttribute('role', 'group'); box.setAttribute('aria-labelledby', `s-p-${n}-title`);
+  const h = document.createElement('h3'); h.id = `s-p-${n}-title`; h.textContent = t('settings.printerN', { n: n + 1 });
+  const ln = document.createElement('label'); ln.htmlFor = `s-p-${n}-name`; ln.textContent = t('settings.name');
+  const iname = document.createElement('input'); iname.id = `s-p-${n}-name`; iname.maxLength = 40; iname.value = d.name || ''; iname.autocomplete = 'off';
+  const li = document.createElement('label'); li.htmlFor = `s-p-${n}-ip`; li.textContent = t('settings.ip');
+  const ip = document.createElement('input'); ip.id = `s-p-${n}-ip`; ip.inputMode = 'url'; ip.autocomplete = 'off'; ip.spellcheck = false; ip.placeholder = t('settings.ipPlaceholder'); ip.value = d.ip || '';
+  ip.setAttribute('aria-describedby', `s-ip-note s-p-${n}-test-text`);
+  const row = document.createElement('div'); row.className = 'field-row';
+  const test = document.createElement('button'); test.type = 'button'; test.textContent = t('settings.test');
+  const del = document.createElement('button'); del.type = 'button'; del.textContent = t('settings.remove'); del.setAttribute('aria-label', t('settings.removeN', { n: n + 1 }));
+  const tt = document.createElement('p'); tt.id = `s-p-${n}-test-text`; tt.className = 'note'; tt.setAttribute('role', 'status');
   test.onclick = async () => {
     if (test.getAttribute('aria-disabled') === 'true') return;
-    test.setAttribute('aria-disabled', 'true'); tt.textContent = 'Wird getestet …';
+    test.setAttribute('aria-disabled', 'true'); tt.textContent = t('settings.testing');
     try {
-      const r = await api('/api/einstellungen/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip: ip.value.trim() }) });
-      tt.textContent = `Antwort: ${r.modell || 'Modell ' + r.model_id}` + (r.unterstuetzt ? '' : ' · dieses Modell unterstützt die App nicht') + (r.lan_modus ? '' : ' · Drucker ist im Cloud-Modus, bitte LAN-Modus einschalten');
-      if (!iname.value.trim() && r.modell) iname.value = r.modell;
+      const r = await api('/api/settings/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip: ip.value.trim() }) });
+      tt.textContent = t('settings.answer', { model: r.model || t('settings.modelId', { id: r.model_id }) }) + (r.supported ? '' : ' · ' + t('settings.unsupported')) + (r.lan_mode ? '' : ' · ' + t('settings.cloudMode'));
+      if (!iname.value.trim() && r.model) iname.value = r.model;
     } catch (e) { tt.textContent = e.message; }
     test.removeAttribute('aria-disabled');
   };
-  weg.onclick = () => {
-    const daten = druckerAusFormular().filter((_, i) => i !== n);
-    druckerListeZeichnen(daten);
-    const ziel = $(`e-d-${Math.min(n, daten.length - 1)}-name`) || $('e-drucker-neu'); ziel.focus();
-    $('e-status').textContent = `Drucker ${n + 1} entfernt. Wirksam nach „Speichern“.`;
+  del.onclick = () => {
+    const data = printersFromForm().filter((_, i) => i !== n);
+    printersDraw(data);
+    const target = $(`s-p-${Math.min(n, data.length - 1)}-name`) || $('s-printer-add'); target.focus();
+    $('s-status').textContent = t('settings.removed', { n: n + 1 });
   };
-  zeile.append(ip, test);
-  box.append(h, ln, iname, li, zeile, tt, weg);
+  row.append(ip, test);
+  box.append(h, ln, iname, li, row, tt, del);
   return box;
 }
-function druckerListeZeichnen(liste) {
-  const ziel = $('e-drucker-liste'); ziel.textContent = '';
-  liste.forEach((d, n) => ziel.appendChild(druckerZeile(d, n)));
-  $('e-drucker-neu').hidden = liste.length >= 8;
+function printersDraw(list) {
+  const target = $('s-printers'); target.textContent = '';
+  list.forEach((d, n) => target.appendChild(printerRow(d, n)));
+  $('s-printer-add').hidden = list.length >= 8;
 }
-function druckerAusFormular() {
-  return [...$('e-drucker-liste').querySelectorAll('.drucker-zeile')].map((box, n) => ({ id: box.dataset.id || null, name: $(`e-d-${n}-name`).value.trim(), ip: $(`e-d-${n}-ip`).value.trim() }));
+function printersFromForm() {
+  return [...$('s-printers').querySelectorAll('.printer-row')].map((box, n) => ({ id: box.dataset.id || null, name: $(`s-p-${n}-name`).value.trim(), ip: $(`s-p-${n}-ip`).value.trim() }));
 }
-$('e-drucker-neu').onclick = () => {
-  const daten = druckerAusFormular(); daten.push({ id: null, name: daten.length ? '' : 'Kobra S1', ip: '' });
-  druckerListeZeichnen(daten); $(`e-d-${daten.length - 1}-name`).focus();
+$('s-printer-add').onclick = () => {
+  const data = printersFromForm(); data.push({ id: null, name: data.length ? '' : 'Kobra S1', ip: '' });
+  printersDraw(data); $(`s-p-${data.length - 1}-name`).focus();
 };
-const E_FELD = { takt_druck_s: 'e-takt-druck', takt_leer_s: 'e-takt-leer', keep_jobs: 'e-keep',
-  standard_qualitaet: 'e-std-qual', standard_material: 'e-std-mat', qualitaeten_sichtbar: 'e-qual', materialien_sichtbar: 'e-mat' };
-function feldFehler(feld) {
-  E.querySelectorAll('[aria-invalid]').forEach((x) => { x.removeAttribute('aria-invalid'); x.setAttribute('aria-describedby', (x.getAttribute('aria-describedby') || '').replace(/\s*e-status/, '').trim()); });
-  const id = feld && (E_FELD[feld] || (/^drucker-\d+-(name|ip)$/.test(feld) ? 'e-' + feld.replace('drucker-', 'd-') : feld === 'drucker' ? 'e-drucker-neu' : null));
+const S_FIELD = { poll_printing_s: 's-poll-printing', poll_idle_s: 's-poll-idle', keep_jobs: 's-keep', language: 's-language',
+  default_quality: 's-def-quality', default_material: 's-def-material', visible_qualities: 's-quality', visible_materials: 's-material' };
+function fieldError(field) {
+  S.querySelectorAll('[aria-invalid]').forEach((x) => { x.removeAttribute('aria-invalid'); x.setAttribute('aria-describedby', (x.getAttribute('aria-describedby') || '').replace(/\s*s-status/, '').trim()); });
+  const id = field && (S_FIELD[field] || (/^printers-\d+-(name|ip)$/.test(field) ? 's-' + field.replace('printers-', 'p-') : field === 'printers' ? 's-printer-add' : null));
   if (!id || !$(id)) return null;
   const el = $(id);
   const d = el.closest('details'); if (d) d.open = true;
   el.setAttribute('aria-invalid', 'true');
-  el.setAttribute('aria-describedby', `${el.getAttribute('aria-describedby') || ''} e-status`.trim());
+  el.setAttribute('aria-describedby', `${el.getAttribute('aria-describedby') || ''} s-status`.trim());
   return el.matches('input, select') ? el : el.querySelector('input');
 }
-$('e-oeffnen').onclick = async () => {
-  $('e-status').textContent = ''; feldFehler(null);
+$('s-open').onclick = async () => {
+  $('s-status').textContent = ''; fieldError(null);
   let d;
-  try { d = await api('/api/einstellungen'); } catch (e) { alert(`Einstellungen nicht abrufbar: ${e.message}`); return; }
-  const w = d.werte;
-  druckerListeZeichnen(w.drucker || []); $('e-takt-druck').value = w.takt_druck_s; $('e-takt-leer').value = w.takt_leer_s; $('e-keep').value = w.keep_jobs;
-  auswahlListe($('e-std-qual'), optionen.qualitaet, w.standard_qualitaet);
-  auswahlListe($('e-std-mat'), optionen.material, w.standard_material);
-  hakenListe($('e-qual'), optionen.qualitaet, w.qualitaeten_sichtbar, 'e-qual-wert');
-  hakenListe($('e-mat'), optionen.material, w.materialien_sichtbar, 'e-mat-wert');
-  E.showModal();
+  try { d = await api('/api/settings'); } catch (e) { alert(t('settings.loadFailed', { msg: e.message })); return; }
+  const w = d.values;
+  printersDraw(w.printers || []); $('s-poll-printing').value = w.poll_printing_s; $('s-poll-idle').value = w.poll_idle_s; $('s-keep').value = w.keep_jobs;
+  $('s-language').value = w.language || 'auto';
+  selectList($('s-def-quality'), options.quality, w.default_quality);
+  selectList($('s-def-material'), options.material, w.default_material);
+  checkList($('s-quality'), options.quality, w.visible_qualities, 's-quality-value');
+  checkList($('s-material'), options.material, w.visible_materials, 's-material-value');
+  S.showModal();
 };
-$('e-zu').onclick = () => E.close();
-$('e-abbrechen').onclick = () => E.close();
-$('e-form').onsubmit = async (ev) => {
+$('s-close').onclick = () => S.close();
+$('s-cancel').onclick = () => S.close();
+$('s-form').onsubmit = async (ev) => {
   ev.preventDefault();
-  // Bisherige Reihenfolge behalten, neu Angehakte hinten anfuegen
-  const haken = (id, alt) => { const an = [...$(id).querySelectorAll('input:checked')].map((c) => c.value); return [...alt.filter((x) => an.includes(x)), ...an.filter((x) => !alt.includes(x))]; };
-  const e0 = optionen.einstellungen || {};
-  const daten = { drucker: druckerAusFormular(), takt_druck_s: Number($('e-takt-druck').value), takt_leer_s: Number($('e-takt-leer').value),
-    keep_jobs: Number($('e-keep').value), standard_qualitaet: $('e-std-qual').value, standard_material: $('e-std-mat').value,
-    qualitaeten_sichtbar: haken('e-qual', e0.qualitaeten_sichtbar || []), materialien_sichtbar: haken('e-mat', e0.materialien_sichtbar || []) };
-  const s = $('e-speichern');
+  // keep the previous order, append newly ticked ones at the end
+  const ticked = (id, old) => { const on = [...$(id).querySelectorAll('input:checked')].map((c) => c.value); return [...old.filter((x) => on.includes(x)), ...on.filter((x) => !old.includes(x))]; };
+  const e0 = options.settings || {};
+  const data = { printers: printersFromForm(), poll_printing_s: Number($('s-poll-printing').value), poll_idle_s: Number($('s-poll-idle').value),
+    keep_jobs: Number($('s-keep').value), default_quality: $('s-def-quality').value, default_material: $('s-def-material').value,
+    visible_qualities: ticked('s-quality', e0.visible_qualities || []), visible_materials: ticked('s-material', e0.visible_materials || []),
+    language: $('s-language').value };
+  const s = $('s-save');
   if (s.getAttribute('aria-disabled') === 'true') return;
-  s.setAttribute('aria-disabled', 'true'); $('e-status').textContent = ''; feldFehler(null);
+  s.setAttribute('aria-disabled', 'true'); $('s-status').textContent = ''; fieldError(null);
   try {
-    const r = await api('/api/einstellungen', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(daten) });
-    optionen.einstellungen = r.werte; profileZeigen(false);
-    druckerListe = (r.werte.drucker || []).map((d) => ({ id: d.id, name: d.name })); optionen.drucker = druckerListe.length > 0;
-    if (!druckerListe.some((d) => d.id === druckerId)) { druckerId = (druckerListe[0] || {}).id || ''; try { localStorage.setItem('drucker', druckerId); } catch { /* ohne Speicher */ } }
-    alleStand = {}; wahlZeichnen(); spulenZeit = 0;
-    E.close(); $('e-oeffnen').focus(); $('d-ansage').textContent = 'Einstellungen gespeichert.'; druckerAbfragen();
+    const r = await api('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+    options.settings = r.values;
+    printerList = (r.values.printers || []).map((d) => ({ id: d.id, name: d.name })); options.has_printer = printerList.length > 0;
+    if (!printerList.some((d) => d.id === printerId)) { printerId = (printerList[0] || {}).id || ''; store.set('printer', printerId); }
+    allState = {}; spoolsTime = 0;
+    setLanguage(r.values.language);   // draws everything in the new language (without reload)
+    profilesShow(false); overviewDraw();
+    S.close(); $('s-open').focus(); $('announce').textContent = t('settings.saved'); printerPoll();
   } catch (e) {
-    $('e-status').textContent = `Nicht gespeichert: ${e.message}`;
-    const f = feldFehler(e.daten && e.daten.feld);
+    const err = e.data && e.data.error;
+    $('s-status').textContent = t('settings.notSaved', { msg: e.message });
+    const f = fieldError(err && err.field);
     if (f) f.focus();
   }
   s.removeAttribute('aria-disabled');
