@@ -3,7 +3,7 @@
 # Not affiliated with Anycubic. See README.md.
 
 # Stage 1: fetch and verify the slicer package, three.js and mpegts.js.
-FROM ubuntu:noble@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b AS fetch
+FROM ubuntu:resolute@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS fetch
 # The Anycubic apt repository is unsigned (Release.gpg -> 403), so the .deb is pinned by SHA-256.
 ARG ASN_DEB=AnycubicSlicerNext_linux-v2.0.0.7-20261126040754.deb
 ARG ASN_SHA256=fd6c63718b6dc8aee080562f5697e47570fb6b36db1bd703620a7ddae69713a2
@@ -24,7 +24,7 @@ ARG MPEGTS_SHA256=bda31748736a69cb610c2edf4623e633f1f4f47b5bda83668c8d287e51b0c3
 RUN mkdir -p /vendor/mpegts && curl -fsSL -o /vendor/mpegts/mpegts.js "https://cdn.jsdelivr.net/npm/mpegts.js@${MPEGTS_VERSION}/dist/mpegts.js" &&     echo "${MPEGTS_SHA256}  /vendor/mpegts/mpegts.js" | sha256sum -c -
 
 # Stage 2: runtime. Python packages come from the distribution.
-FROM ubuntu:noble@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+FROM ubuntu:resolute@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 ARG ASN_VERSION=2.0.0.7
 LABEL org.opencontainers.image.title="kobra-s1-print" \
       org.opencontainers.image.description="Upload, auto-slice and print for the Anycubic Kobra S1 (LAN mode)" \
