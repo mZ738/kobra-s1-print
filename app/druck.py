@@ -41,6 +41,8 @@ SLICER = os.environ.get("SLICER", "/usr/bin/AnycubicSlicerNext")
 PROFILE_DIR = Path(os.environ.get("PROFILE_DIR", "/usr/share/AnycubicSlicerNext/resources/profiles/Anycubic"))
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 DUESE = os.environ.get("DUESE", "Anycubic Kobra S1 0.4 nozzle")
+VERSION = "1.12.0"
+QUELLE = "https://github.com/mZ738/kobra-s1-print"
 AUTH_USER = os.environ.get("AUTH_USER", "").strip()
 AUTH_FILE = os.environ.get("AUTH_FILE", "/run/secrets/druck_password")
 MAX_MB = int(os.environ.get("MAX_UPLOAD_MB", "200"))
@@ -316,7 +318,7 @@ def _profile(art: str) -> list[dict]:
 
 async def optionen(request: Request):
     return JSONResponse({"duese": DUESE, "qualitaet": _profile("process"), "material": _profile("filament"),
-                         "slicer": os.environ.get("ASN_VERSION", ""), "drucker": bool(DRUCKER),
+                         "slicer": os.environ.get("ASN_VERSION", ""), "version": VERSION, "quelle": QUELLE, "drucker": bool(DRUCKER),
                          "drucker_liste": [{"id": k, "name": d.name} for k, d in DRUCKER.items()], "einstellungen": _einst()})
 
 
@@ -833,14 +835,28 @@ async def status(request: Request):
 
 
 async def alle_drucker(request: Request):
-    """Kurzer Zustand aller Drucker fuer den Umschalter (1.12.0)."""
+    """Kurzer Zustand aller Drucker fuer die Uebersichtskarten (1.12.0)."""
     aus = []
     for did, d in DRUCKER.items():
         z = d.zustand()
         i = z.get("info") or {}
         p = i.get("project") or {}
-        aus.append({"id": did, "name": d.name, "verbunden": z["verbunden"],
-                    "zustand": str(p.get("state") or i.get("state") or "").lower(), "fortschritt": p.get("progress")})
+        t = z.get("temperatur") or i.get("temp") or {}
+        af = z.get("ace_flach") or {}
+        aus.append({
+            "id": did, "name": d.name, "verbunden": z["verbunden"], "alter_s": z.get("alter_s"),
+            "zustand": str(p.get("state") or i.get("state") or "").lower(),
+            "fortschritt": p.get("progress"), "rest_min": p.get("remain_time"),
+            "datei": p.get("display_filename") or p.get("filename") or "",
+            "duese": [t.get("curr_nozzle_temp"), t.get("target_nozzle_temp")],
+            "bett": [t.get("curr_hotbed_temp"), t.get("target_hotbed_temp")],
+            "geladen": af.get("geladen"),
+            "faecher": [{"index": f.get("index"), "einheit": f.get("einheit"), "color": f.get("color"), "type": f.get("type")}
+                        for f in af.get("faecher") or []],
+            "einheiten": [{"id": e.get("id"), "trocknet": (e.get("drying_status") or {}).get("status") == 1
+                           and ((e.get("drying_status") or {}).get("remain_time") or 0) > 0}
+                          for e in af.get("einheiten") or []],
+        })
     return JSONResponse(aus)
 
 

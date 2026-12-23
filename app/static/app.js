@@ -100,7 +100,11 @@ async function laden() {
   if (!druckerListe.some((d) => d.id === druckerId)) druckerId = (druckerListe[0] || {}).id || '';
   wahlZeichnen();
   profileZeigen(true);
-  $('fuss').textContent = `Slicer Next ${optionen.slicer} · ${optionen.duese}`;
+  const fuss = $('fuss'), quelle = document.createElement('a');
+  quelle.href = optionen.quelle; quelle.target = '_blank'; quelle.rel = 'noopener';
+  quelle.textContent = 'Quellcode auf GitHub ↗'; quelle.setAttribute('aria-label', 'Quellcode auf GitHub (öffnet einen neuen Tab)');
+  fuss.textContent = `Kobra S1 Print ${optionen.version} · Slicer Next ${optionen.slicer} · ${String(optionen.duese).replace(/^Anycubic /, '')} · `;
+  fuss.append(quelle, ' · MIT-Lizenz · kein Produkt von Anycubic');
   await vorlagenLaden(); anpassenText(); await verlaufLaden(); druckerAbfragen();
 }
 
@@ -667,7 +671,7 @@ async function druckerAbfragen() {
   if (abfrageLaeuft) return;
   abfrageLaeuft = true;
   let z;
-  if (druckerListe.length > 1) alleAbfragen();
+  alleAbfragen();
   const fuer = druckerId;
   try { z = await api(dq('/api/drucker/status'), { signal: AbortSignal.timeout(5000) }); fehlversuche = 0; }
   catch { if (++fehlversuche >= 3) veraltet(true); return; }
@@ -883,40 +887,115 @@ $('k-kamera').addEventListener('toggle', () => {
   spieler.play().catch(() => {});
 });
 
-// --- Drucker-Umschalter (1.12.0): bis 3 Drucker Knoepfe, ab 4 ein Auswahlfeld ---
-const ZUSTAND_KURZ = { printing: 'druckt', busy: 'druckt', preheating: 'heizt', paused: 'pausiert', pause: 'pausiert', free: 'frei', idle: 'frei', ready: 'frei', finished: 'fertig', complete: 'fertig' };
+// --- Uebersicht (1.12.0): eine Karte je Drucker mit gezeichnetem Bild; Tippen klappt die Details auf und zu ---
 let alleStand = {};
-function wahlZeichnen() {
-  const nav = $('drucker-wahl');
-  setzen('geraet', druckerListe.length === 1 ? druckerListe[0].name : (druckerListe.length ? '' : 'Kein Drucker'));
-  nav.hidden = druckerListe.length < 2 || aufVerlauf();
-  if (nav.hidden) { nav.textContent = ''; nav.dataset.key = ''; return; }
-  const key = JSON.stringify([druckerId, druckerListe, alleStand]);
-  if (nav.dataset.key === key) return;
-  const fokus = nav.contains(document.activeElement);
-  nav.dataset.key = key; nav.textContent = '';
-  const text = (d) => { const s = alleStand[d.id]; if (!s) return ''; if (!s.verbunden) return 'getrennt'; const k = ZUSTAND_KURZ[s.zustand] || s.zustand || ''; return k === 'druckt' && s.fortschritt != null ? `${k} ${Math.round(s.fortschritt)} %` : k; };
-  const klasse = (d) => { const s = alleStand[d.id]; return !s ? '' : !s.verbunden ? 'getrennt' : (ZUSTAND_KURZ[s.zustand] === 'druckt' || s.zustand === 'preheating') ? 'aktiv' : 'bereit'; };
-  if (druckerListe.length > 3) {
-    const l = document.createElement('label'); l.htmlFor = 'drucker-auswahl'; l.textContent = 'Drucker';
-    const s = document.createElement('select'); s.id = 'drucker-auswahl';
-    druckerListe.forEach((d) => s.add(new Option(`${d.name}${text(d) ? ' – ' + text(d) : ''}`, d.id, false, d.id === druckerId)));
-    s.onchange = () => druckerWechseln(s.value);
-    nav.append(l, s);
-    if (fokus) s.focus();
-    return;
-  }
-  druckerListe.forEach((d) => {
-    const b = document.createElement('button'); b.type = 'button'; b.className = 'drucker-knopf'; b.dataset.id = d.id;
-    b.setAttribute('aria-pressed', d.id === druckerId ? 'true' : 'false');
-    const p = document.createElement('span'); p.className = `punkt ${klasse(d)}`; p.setAttribute('aria-hidden', 'true');
-    const n = document.createElement('span'); n.textContent = d.name;
-    const z = document.createElement('span'); z.className = 'leise'; z.textContent = text(d);
-    b.append(p, n, z);
-    b.onclick = () => druckerWechseln(d.id);
-    nav.appendChild(b);
-    if (fokus && d.id === druckerId) b.focus();
+let detailsOffen = (() => { try { return localStorage.getItem('details') !== '0'; } catch { return true; } })();
+const BILD_TEXT = { druckt: 'Druckt', heizt: 'Heizt auf', pause: 'Pausiert', fertig: 'Fertig', bereit: 'Bereit', getrennt: 'Getrennt', unbekannt: 'Wird abgefragt' };
+const PLAKETTE = { druckt: 'druckt', heizt: 'druckt', pause: 'pause', fertig: 'fertig', bereit: 'bereit', getrennt: 'getrennt', unbekannt: '' };
+const rgbHex = (c) => (Array.isArray(c) ? '#' + c.slice(0, 3).map((x) => Number(x).toString(16).padStart(2, '0')).join('') : '#9ca3af');
+function bildZustand(s) {
+  if (!s) return 'unbekannt';
+  if (!s.verbunden) return 'getrennt';
+  const z = s.zustand || '';
+  if (z === 'paused' || z === 'pause') return 'pause';
+  if (z === 'finished' || z === 'complete') return 'fertig';
+  if (z === 'preheating') return 'heizt';
+  if (z === 'printing' || z === 'busy') return 'druckt';
+  const warm = (w) => Array.isArray(w) && Number(w[1]) > 0 && Number(w[0]) < Number(w[1]) - 3;
+  return warm(s.duese) || warm(s.bett) ? 'heizt' : 'bereit';
+}
+// Eigene Zeichnung eines geschlossenen Druckers; rechts je gemeldeter ACE-Einheit eine Box mit vier Spulen in den Fachfarben.
+function druckerBild(s, art) {
+  const einheiten = ((s && s.einheiten) || []).slice(0, 4);
+  const faecher = (s && s.faecher) || [];
+  const geladen = s && Number.isInteger(s.geladen) ? s.geladen : null;
+  const aktiv = faecher.find((f) => f.index === geladen);
+  const teilFarbe = aktiv ? rgbHex(aktiv.color) : 'var(--akzent)';
+  let ace = '', schlauch = '';
+  einheiten.forEach((e, k) => {
+    const y = 12 + k * 30;
+    let spulen = '';
+    for (let n = 0; n < 4; n++) {
+      const idx = Number(e.id) * 4 + n, f = faecher.find((x) => x.index === idx);
+      const cx = 134 + n * 16, cy = y + 13;
+      spulen += `<g class="spule${idx === geladen ? ' aktiv' : ''}${f ? '' : ' leer'}"><circle cx="${cx}" cy="${cy}" r="6.5" fill="${f ? rgbHex(f.color) : 'none'}"/>`
+        + `<circle cx="${cx}" cy="${cy}" r="2.2" class="nabe"/><rect x="${cx - 0.8}" y="${cy - 6.5}" width="1.6" height="3.2" class="nabe"/></g>`;
+    }
+    const wellen = e.trocknet ? `<g class="wellen"><path d="M190 ${y + 21} q2 -3 0 -6 q-2 -3 0 -6"/><path d="M194.5 ${y + 21} q2 -3 0 -6 q-2 -3 0 -6"/></g>` : '';
+    ace += `<g class="ace${e.trocknet ? ' trocknet' : ''}"><rect x="124" y="${y}" width="74" height="26" rx="4" class="rahmen"/>${spulen}${wellen}</g>`;
+    if (geladen != null ? Math.floor(geladen / 4) === Number(e.id) : k === 0) {
+      schlauch = `<path class="schlauch" stroke="${aktiv && art === 'druckt' ? teilFarbe : 'var(--d-metall)'}" d="M124 ${y + 13} C 116 ${y + 13} 120 5 104 5 L 98 10"/>`;
+    }
   });
+  const symbol = art === 'pause' ? '<g class="symbol"><rect x="51" y="30" width="7" height="20" rx="1.5"/><rect x="62" y="30" width="7" height="20" rx="1.5"/></g>'
+    : art === 'fertig' ? '<path class="haken" d="M46 40 l9 9 l18 -18"/>' : '';
+  return `<svg class="dbild ${art}" viewBox="0 0 ${einheiten.length ? 200 : 120} 140" aria-hidden="true" focusable="false">${schlauch}`
+    + '<rect x="8" y="10" width="104" height="122" rx="7" class="rahmen"/><rect x="16" y="18" width="88" height="90" rx="3" class="glas"/>'
+    + `<rect x="46" y="56" width="28" height="40" rx="1.5" class="teil" fill="${teilFarbe}"/><rect x="24" y="96" width="72" height="5" rx="1" class="bett"/>`
+    + '<g class="achse"><rect x="20" y="80" width="80" height="3" rx="1" class="schiene"/><g class="kopf"><rect x="22" y="75" width="16" height="12" rx="2" class="kopfkoerper"/><path d="M27 87 h6 l-3 5 z" class="duese"/></g></g>'
+    + `${symbol}<rect x="16" y="112" width="88" height="14" rx="2" class="sockel"/><rect x="78" y="115" width="22" height="8" rx="1.5" class="schirm"/>${ace}</svg>`;
+}
+function wahlZeichnen() {
+  const box = $('uebersicht');
+  setzen('geraet', druckerListe.length === 1 ? druckerListe[0].name : (druckerListe.length ? '' : 'Kein Drucker'));
+  $('k-drucker').hidden = druckerListe.length > 0 && !detailsOffen;
+  box.hidden = !druckerListe.length || aufVerlauf();
+  if (box.hidden) return;
+  const ids = druckerListe.map((d) => `${d.id}:${d.name}`).join('|');
+  if (box.dataset.ids !== ids) {
+    const fokus = box.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+    box.dataset.ids = ids; box.textContent = '';
+    druckerListe.forEach((d) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'd-karte'; b.dataset.id = d.id;
+      b.setAttribute('aria-controls', 'k-drucker');
+      b.innerHTML = '<span class="d-bild"></span><span class="d-text"><strong class="d-name"></strong><span class="plakette"><span class="punkt" aria-hidden="true"></span><span class="d-z"></span></span>'
+        + '<span class="d-info leise"></span></span><span class="d-pfeil" aria-hidden="true">▾</span><span class="d-balken" aria-hidden="true" hidden><span></span></span>';
+      b.querySelector('.d-name').textContent = d.name;
+      b.onclick = () => karteGewaehlt(d.id);
+      box.appendChild(b);
+      if (fokus === d.id) b.focus();
+    });
+  }
+  box.querySelectorAll('.d-karte').forEach((b) => karteAktualisieren(b, alleStand[b.dataset.id]));
+}
+function karteAktualisieren(b, s) {
+  const id = b.dataset.id, art = bildZustand(s), gewaehlt = id === druckerId;
+  b.classList.toggle('gewaehlt', gewaehlt);
+  b.setAttribute('aria-expanded', gewaehlt && detailsOffen ? 'true' : 'false');
+  if (gewaehlt) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+  const p = Number(s && s.fortschritt);
+  const mitP = (art === 'druckt' || art === 'pause') && !isNaN(p);
+  const anteil = art === 'fertig' ? 1 : mitP ? Math.max(0, Math.min(100, p)) / 100 : 0;
+  // Bild nur neu aufbauen, wenn sich der Aufbau aendert; der Fortschritt laeuft ueber den Stil, damit die Animation nicht neu startet
+  const bild = b.querySelector('.d-bild');
+  const key = JSON.stringify([art, s && s.einheiten, s && s.faecher, s && s.geladen]);
+  if (bild.dataset.key !== key) { bild.dataset.key = key; bild.innerHTML = druckerBild(s, art); }
+  bild.querySelector('.teil').style.transform = `scaleY(${anteil})`;
+  bild.querySelector('.achse').style.transform = `translateY(${-40 * anteil}px)`;
+  const zt = (BILD_TEXT[art] || art) + (mitP ? ` ${Math.round(p)} %` : '');
+  const pl = b.querySelector('.plakette'), kl = `plakette ${PLAKETTE[art] || ''}`.trim();
+  if (pl.className !== kl) pl.className = kl;
+  const z = b.querySelector('.d-z'); if (z.textContent !== zt) z.textContent = zt;
+  let info = '';
+  if (s && s.verbunden) {
+    const rest = Number(s.rest_min), grad = (w) => (Array.isArray(w) && w[0] != null ? `${w[0]}${Number(w[1]) > 0 ? ' / ' + w[1] : ''} °C` : '–');
+    if (mitP && rest > 0) info = `noch ${zeitText(rest * 60)} · fertig ${fertigUm(rest)}`;
+    else if (art === 'heizt') info = `Düse ${grad(s.duese)} · Bett ${grad(s.bett)}`;
+    else if (art === 'fertig') info = (s.datei || '').replace(/\.gcode(\.3mf)?$/i, '') || 'Druck abgeschlossen';
+    const e = s.einheiten || [];
+    const ace = e.length ? (e.length > 1 ? `${e.length} × ACE` : 'ACE') + (e.some((x) => x.trocknet) ? ' trocknet' : '') : '';
+    info = [info, ace].filter(Boolean).join(' · ');
+  } else if (s) info = 'Keine Verbindung';
+  const i = b.querySelector('.d-info'); if (i.textContent !== info) i.textContent = info;
+  const bal = b.querySelector('.d-balken'); bal.hidden = !mitP; bal.firstChild.style.width = `${anteil * 100}%`;
+  const label = `${druckerName(id)}: ${zt}${info ? ', ' + info : ''}`;
+  if (b.getAttribute('aria-label') !== label) b.setAttribute('aria-label', label);
+}
+function karteGewaehlt(id) {
+  const anderer = id !== druckerId;
+  detailsOffen = anderer ? true : !detailsOffen;
+  try { localStorage.setItem('details', detailsOffen ? '1' : '0'); } catch { /* ohne Speicher */ }
+  if (anderer) druckerWechseln(id); else wahlZeichnen();
 }
 async function alleAbfragen() {
   try { const l = await api('/api/drucker/alle', { signal: AbortSignal.timeout(5000) }); alleStand = Object.fromEntries(l.map((x) => [x.id, x])); wahlZeichnen(); } catch { /* naechster Takt */ }
