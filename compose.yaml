@@ -9,8 +9,9 @@ services:
       TZ: Europe/Berlin
       MAX_UPLOAD_MB: "200"
       KEEP_JOBS: "30"
-      # Printer IP (LAN mode). Can also be set later on the settings page. Empty = no printer.
-      DRUCKER_IP: ""
+      # Printer IP (LAN mode), used for printer "d1". Can also be set later on the settings page. Empty = no printer.
+      # (Before 2.0.0 this was DRUCKER_IP; the old name still works until 3.0.0.)
+      PRINTER_IP: ""
       # Set this to the IP of your reverse proxy if you run one; uvicorn then trusts its X-Forwarded-* headers.
       FORWARDED_ALLOW_IPS: "127.0.0.1"
       # Optional Basic Auth: set AUTH_USER and mount a password file at AUTH_FILE.

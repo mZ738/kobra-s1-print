@@ -15,4 +15,4 @@ The code in this repository is MIT-licensed (see `LICENSE`). Nothing below is st
 
 **If you distribute a built image**, it contains Anycubic Slicer Next, and the AGPL-3.0 obligations for the slicer apply to that distribution. This project does not publish images.
 
-**Protocol knowledge.** The LAN protocol in `app/drucker.py` and the spool accounting in `app/spulen.py` are independent implementations based on facts read from [chrisfore/anycubic_ha_local](https://github.com/chrisfore/anycubic_ha_local) (AGPL-3.0) and [Nino6689/hass-anycubic](https://github.com/Nino6689/hass-anycubic) (GPL-3.0). No code was copied from either project.
+**Protocol knowledge.** The LAN protocol in `app/printer.py` and the spool accounting in `app/spools.py` are independent implementations based on facts read from [chrisfore/anycubic_ha_local](https://github.com/chrisfore/anycubic_ha_local) (AGPL-3.0) and [Nino6689/hass-anycubic](https://github.com/Nino6689/hass-anycubic) (GPL-3.0). No code was copied from either project.

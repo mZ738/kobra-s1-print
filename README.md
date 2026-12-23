@@ -4,11 +4,11 @@ A small self-hosted web app for the **Anycubic Kobra S1** in **LAN mode**: uploa
 
 > **Not affiliated with, endorsed by or supported by Anycubic.** "Anycubic", "Kobra" and "ACE" are trademarks of their owner and are used here only to describe compatibility.
 
-The user interface is currently **German only**, and so are the code comments.
+The user interface is available in **English and German** (settings page, "Sprache / Language"; default: the browser language).
 
 ## Screenshots
 
-Demo data, no real printer.
+Demo data, no real printer. The screenshots show the German interface.
 
 | Overview and printer details | Sliced model with 3D preview |
 |---|---|
@@ -29,7 +29,7 @@ The printer drawings are the app's own simplified illustrations, not Anycubic ar
 - **Up to four ACE units** per printer (16 slots, one row per unit), see "Known limits"
 - Live printer card: state, progress, layer, remaining time and finish time, nozzle/bed temperature, fans, ACE temperature/humidity, camera
 - Spool tracking per ACE slot (estimated from the filament length the printer reports), consumption per print in the history, prints from other sources detected
-- Settings page: printers (name, IP, connection test), polling interval, defaults
+- Settings page: printers (name, IP, connection test), polling interval, defaults, language (English/German/automatic)
 
 ## Tested with
 
@@ -47,7 +47,7 @@ cd kobra-s1-print
 docker compose up -d --build
 ```
 
-Open `http://<host>:8080/`. Printers are added on the settings page (gear icon); `DRUCKER_IP` only pre-fills the first one.
+Open `http://<host>:8080/`. Printers are added on the settings page (gear icon); `PRINTER_IP` only pre-fills the first one.
 
 The build downloads the Slicer Next `.deb` from Anycubic and three.js/mpegts.js from jsDelivr; all are pinned by SHA-256.
 
@@ -55,16 +55,22 @@ The build downloads the Slicer Next `.deb` from Anycubic and three.js/mpegts.js 
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DRUCKER_IP` | empty | IP of a first printer if the settings page has none yet; empty = no printer. More printers: settings page |
+| `PRINTER_IP` | empty | IP of a first printer if the settings page has none yet; empty = no printer. More printers: settings page |
 | `KEEP_JOBS` | `30` | Number of sliced jobs kept in `/data/jobs` (default for the settings page) |
 | `MAX_UPLOAD_MB` | `200` | Upload limit |
 | `SLICE_TIMEOUT` | `900` | Seconds before a slice is aborted |
-| `TROCKNEN_TEMP` | `45` | ACE drying temperature (°C) switched on with a print that uses the ACE |
-| `AUTH_USER`, `AUTH_FILE` | empty | Optional HTTP Basic Auth: user name and path to a file containing the password |
+| `DRYING_TEMP` | `45` | ACE drying temperature (°C) switched on with a print that uses the ACE |
+| `NOZZLE` | `Anycubic Kobra S1 0.4 nozzle` | Slicer printer profile (nozzle) used for slicing |
+| `AUTH_USER` | empty | Optional HTTP Basic Auth: user name; without it there is no login |
+| `AUTH_FILE` | `/run/secrets/print_password` | File containing the Basic Auth password |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | IP(s) of a reverse proxy whose `X-Forwarded-*` headers uvicorn trusts |
 | `TZ` | – | Time zone for timestamps |
 
-Data lives in the volume mounted at `/data`: `jobs/`, `vorlagen.json` (presets), `spulen.json` (spools of the first printer, further printers `spulen-<id>.json`), `einstellungen.json` (settings page).
+Data lives in the volume mounted at `/data`: `settings.json` (settings page), `presets.json`, `spools-<id>.json` (spool stock per printer, e.g. `spools-d1.json`) and `jobs/<job>/` (model, sliced file, `job.json`).
+
+### Upgrading from 1.x
+
+Version 2.0.0 renamed everything internal to English. On the first start it converts the 1.x data files once (`einstellungen.json` → `settings.json`, `vorlagen.json` → `presets.json`, `spulen.json` → `spools-d1.json`, `spulen-<id>.json` → `spools-<id>.json`, `jobs/<job>/info.json` → `jobs/<job>/job.json`). Each old file is kept as `<name>.v1.bak`; nothing is deleted. The old environment variable names `DRUCKER_IP`, `DUESE` and `TROCKNEN_TEMP` and the password file `/run/secrets/druck_password` still work until 3.0.0 and log a warning. The HTTP API paths changed, see [CHANGELOG.md](CHANGELOG.md).
 
 ## Security
 
@@ -80,7 +86,7 @@ Data lives in the volume mounted at `/data`: `jobs/`, `vorlagen.json` (presets),
 3. MQTT over TLS on port 9883; the app polls `info`, `tempature`, `fan`, `light` and the ACE (`multiColorBox`) – the printer only sends status on request
 4. Upload of the `.gcode.3mf` and a `print/start` message
 
-Details are in `app/drucker.py`.
+Details are in `app/printer.py`.
 
 ## Known limits
 
