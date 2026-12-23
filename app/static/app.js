@@ -596,7 +596,7 @@ async function verlaufLaden() {
   if (!liste.length) { ul.innerHTML = '<li class="leise">Noch keine Aufträge.</li>'; return; }
   liste.forEach((j) => {
     const li = document.createElement('li'); li.tabIndex = -1;
-    li.dataset.id = j.job || (j.buchungen[0] || {}).id || '';
+    li.dataset.id = j.job || ((j.buchungen || [])[0] || {}).id || '';
     const t = document.createElement('div');
     t.innerHTML = `<strong></strong><span class="leise"></span>`;
     if (j.art === 'druck') {
