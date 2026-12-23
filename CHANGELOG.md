@@ -33,6 +33,14 @@ Versioning follows [SemVer](https://semver.org/): breaking changes bump the majo
 - Docker: the user in the image is now `app` (same uid 10001, so the volume keeps working); the uvicorn module is `main:app`.
 - Browser storage keys (selected printer, slot choice, paused motion) are English; the old values are read once as fallback.
 
+### Fixes
+
+- The colour swatch next to a filament in the print dialog was stretched to an oval.
+- A request without a valid JSON body (e.g. `DELETE /api/presets` without body) answered 500; now 400 with code `invalid_json`.
+- Rebuilding the print dialog (e.g. after a language change) kept the slot defaults instead of a slot chosen by hand.
+- Old bookmarks to the history page (`#verlauf`) open the history page (`#history`).
+- German dates in the history are formatted like the other dates.
+
 ## 1.12.0
 
 - **Printer overview:** one card per printer at the top of the page with an own drawing of the printer and its ACE units (one row per unit, spools in the slot colours). The drawing is animated by state: the head moves and the part grows while printing, nozzle and bed glow while heating, the active spool turns, heat waves rise while an ACE dries, pause and done symbols, greyed out when disconnected. Animations stop with the system setting "reduce motion" or the "Bewegung anhalten" button; the state is always also given as text. Tapping a card opens the printer details below it, tapping it again closes them.
