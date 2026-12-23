@@ -758,12 +758,20 @@ function spulenKurz() {
   if (!spulen.length) { if (ul.dataset.key !== 'leer') { ul.dataset.key = 'leer'; ul.innerHTML = '<li class="leise">Keine ACE-Daten – Drucker nicht verbunden?</li>'; } return; }
   const key = JSON.stringify([aktivesFach, spulen.map((sp) => [sp.fach, sp.belegt, sp.farbe, sp.material, sp.rest_prozent])]);
   if (ul.dataset.key === key) return; ul.dataset.key = key; ul.textContent = '';
+  // bei mehreren ACE eine Zeile je Einheit mit Ueberschrift (1.12.0)
+  ul.classList.toggle('mehrere', aceEinheiten > 1);
+  let einheit = -1;
   spulen.forEach((sp) => {
+    if (aceEinheiten > 1 && Math.floor(sp.fach / 4) !== einheit) {
+      einheit = Math.floor(sp.fach / 4);
+      const k = document.createElement('li'); k.className = 'sk-einheit'; k.setAttribute('aria-hidden', 'true'); k.textContent = `ACE ${einheit + 1}`;
+      ul.appendChild(k);
+    }
     const li = document.createElement('li'); if (sp.fach === aktivesFach) li.className = 'aktiv';
     const n = document.createElement('span'); n.className = 'sk-name';
-    // bei mehreren ACE kurz "Fach 1.2" sichtbar, der volle Name fuer Screenreader (1.12.0)
+    // bei mehreren ACE steht die Einheit als Zeilenueberschrift; sichtbar "Fach n", der volle Name fuer Screenreader (1.12.0)
     if (aceEinheiten > 1) {
-      const k = document.createElement('span'); k.setAttribute('aria-hidden', 'true'); k.textContent = `Fach ${fachKurz(sp.fach)}`;
+      const k = document.createElement('span'); k.setAttribute('aria-hidden', 'true'); k.textContent = `Fach ${(sp.fach % 4) + 1}`;
       const v = document.createElement('span'); v.className = 'sr-only'; v.textContent = fachName(sp.fach);
       n.append(k, v);
     } else n.textContent = fachName(sp.fach);

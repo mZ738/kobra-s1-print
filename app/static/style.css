@@ -290,3 +290,6 @@ footer a { color: var(--akzent); }
 .dbild .symbol { fill: var(--warn); }
 .dbild .haken { fill: none; stroke: var(--gut); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
 .dbild.getrennt { filter: grayscale(1); opacity: .55; }
+.spulen-kurz.mehrere { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.spulen-kurz li.sk-einheit { grid-column: 1 / -1; display: block; background: none; padding: .4rem 0 0; font-size: .8rem; font-weight: 700; letter-spacing: .04em; color: var(--leise); }
+@media (max-width: 600px) { .spulen-kurz.mehrere { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
