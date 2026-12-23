@@ -88,6 +88,7 @@ migrate_data_dir(DATA_DIR)
 # --- Errors: stable code + parameters for the UI, English text as fallback ---
 MESSAGES = {
     "foreign_origin": "Request from a foreign page rejected.",
+    "invalid_json": "The request body is not valid JSON.",
     "upload_too_large": "File too large (at most {mb} MB).",
     "too_large_for_bed": "The model is larger than the bed. Confirm scaling down to {to} % or set a smaller size yourself.",
     "part_colors_write_failed": "Colours per part could not be written into the file.",
@@ -1212,4 +1213,6 @@ app = Starlette(
     ],
     # Without AUTH_USER there is no login; then restrict access in the network (e.g. reverse proxy with an access list).
     middleware=[Middleware(SameOriginWrites), Middleware(NoCache)] + ([Middleware(BasicAuth)] if AUTH_USER else []),
+    # A missing or broken JSON body is a client error (400), not a server error (500)
+    exception_handlers={json.JSONDecodeError: lambda request, exc: _error("invalid_json")},
 )

@@ -349,6 +349,7 @@ const DICT = {
     'err.upload_rejected_http': 'Upload abgelehnt (HTTP {status}).',
     'err.upload_rejected': 'Upload abgelehnt (code {code}).',
     'err.bed_not_confirmed': 'Bitte zuerst bestätigen, dass das Druckbett frei ist.',
+    'err.invalid_json': 'Die Anfrage enthält kein gültiges JSON.',
     'err.printer_not_ready': 'Drucker ist nicht bereit (nicht verbunden, Bericht zu alt oder beschäftigt).',
     'err.start_rejected': 'Drucker hat den Start abgelehnt (code {code}).',
     'err.no_ace': 'Kein ACE gemeldet.',
@@ -691,6 +692,7 @@ const DICT = {
     'err.upload_rejected_http': 'Upload rejected (HTTP {status}).',
     'err.upload_rejected': 'Upload rejected (code {code}).',
     'err.bed_not_confirmed': 'Please confirm first that the print bed is clear.',
+    'err.invalid_json': 'The request body is not valid JSON.',
     'err.printer_not_ready': 'Printer is not ready (not connected, report too old or busy).',
     'err.start_rejected': 'The printer rejected the start (code {code}).',
     'err.no_ace': 'No ACE reported.',
@@ -759,16 +761,16 @@ export function errorText(err) {
 const TS = /^(\d{4})-(\d\d)-(\d\d)(?: (\d\d):(\d\d))?/;
 function parse(s) { const m = TS.exec(s || ''); return m ? { m, d: new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0)) } : null; }
 export function fmtDateTime(s) {
-  const x = parse(s); if (!x || active === 'de' || !x.m[4]) return s;
+  const x = parse(s); if (!x || !x.m[4]) return s;
   return x.d.toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' });
 }
 export function fmtShortDateTime(s) {
   const x = parse(s); if (!x || !x.m[4]) return s;
   if (active === 'de') return `${Number(x.m[3])}.${Number(x.m[2])}. ${x.m[4]}:${x.m[5]}`;
-  return x.d.toLocaleString(locale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return x.d.toLocaleString(locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 export function fmtDate(s) {
-  const x = parse(s); if (!x || active === 'de') return s;
+  const x = parse(s); if (!x) return s;
   return x.d.toLocaleDateString(locale(), { dateStyle: 'medium' });
 }
 
