@@ -75,6 +75,7 @@ video#camera { width: 100%; border-radius: 10px; background: #000; margin-top: .
 .confirm.light { font-weight: 400; margin: .25rem 0; }
 .note.indent { margin: 0 0 .6rem 2.1rem; }
 @media (max-width: 600px) { .row > label, .row > span:first-child { min-width: 100%; } }
+#pd-job { overflow-wrap: anywhere; }   /* long file names stay inside the card */
 /* a swatch or arrow at the start of a row stays round and small on phones (2.1.0) */
 @media (max-width: 600px) { .row > span.swatch, .row > span.pd-arrow { min-width: 0; } }
 /* Added 2026-12-22: multi-colour (1.10.0) */

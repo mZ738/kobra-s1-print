@@ -531,9 +531,11 @@ function printDialog(j, keep = false) {
       const colorShow = () => {
         const none = s.value === '';
         const c = none ? '' : slotColor(Number(s.value));
-        fs.hidden = none; fsText.textContent = none ? '' : t('pd.slotColor', { color: c });
+        const same = !none && (f.color || '').toUpperCase() === c.toUpperCase();
+        fsText.textContent = none ? '' : t('pd.slotColor', { color: c });   // screen readers always hear the slot colour
         if (!none) { fs.style.background = c; fs.title = t('pd.slotColor', { color: c }); }
-        arrow.hidden = none || (f.color || '').toUpperCase() === c.toUpperCase();
+        // second swatch and arrow only when the slot colour differs from the slice colour
+        fs.hidden = none || same; arrow.hidden = none || same;
       };
       // Single colour: the slot chosen here also colours the 3D preview, like the choice in step 2 (2.1.0)
       s.onchange = () => { restCheck(); colorShow(); if (single && s.value !== '') slotChoose(Number(s.value), false); };
@@ -547,6 +549,7 @@ function printDialog(j, keep = false) {
       if (single && fits) {
         s.hidden = true;
         const info = document.createElement('span'); info.textContent = t('pd.printsFrom', { slot: slotName(a.index), type: a.type || f.type || '?' });
+        fs.hidden = false;   // the fixed display shows the slot colour always, it is the only swatch there
         z.append(fs, fsText, info, s, w);
       } else {
         z.append(fl, arrow, fs, fsText, l, s, w);
