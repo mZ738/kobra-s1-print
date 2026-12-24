@@ -2,6 +2,12 @@
 
 Versioning follows [SemVer](https://semver.org/): breaking changes bump the major version, features the minor version, fixes the patch version.
 
+## 2.1.0
+
+- **Single colour: the slot is chosen in one place only.** You pick the ACE slot in step 2 ("Colour"). The print dialog no longer asks again; it shows "Prints from: slot · material" with the slot's colour. Only when that slot no longer fits, for example when reprinting from the history and the slot is now empty or holds another material, the selection field comes back with a short hint.
+- **Print dialog shows the colour of the chosen slot.** Where the dialog still offers a selection (multi-colour, or the case above), the colour of the selected slot is shown next to it and follows the selection at once. An arrow between the two swatches means the slot colour differs from the colour in the slice. Screen readers announce the colours.
+- **3D preview follows the print dialog.** For a single-colour job, choosing another slot in the print dialog also colours the 3D preview, like the choice in step 2.
+
 ## 2.0.0
 
 - **English and German user interface.** New setting "Sprache / Language" on the settings page: automatic (default, follows the browser language: German if the first German or English entry of the browser's language list is German, otherwise English), German or English. The choice applies at once, without a reload. All texts, screen-reader announcements, confirmations, error messages, numbers, dates and times follow the chosen language.

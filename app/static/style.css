@@ -48,6 +48,7 @@ h3 { font-size: .9rem; margin: .75rem 0 .4rem; color: var(--muted); text-transfo
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .4rem 0; }
 .row > label, .row > span:first-child { min-width: 5.5rem; }
 .row > span.swatch { min-width: 0; flex: none; }
+.row > span.pd-arrow { min-width: 0; flex: none; color: var(--muted); }
 input[type=number], select { font: inherit; min-height: 44px; padding: .4rem .6rem; border-radius: 10px; border: 1px solid var(--border);
                              background: var(--card); color: var(--text); }
 input[type=number] { width: 6.5rem; }

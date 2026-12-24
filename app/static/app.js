@@ -3,7 +3,7 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { unzipSync, strFromU8 } from 'three/addons/libs/fflate.module.js';
-import { t, num, errorText, setLanguage, storedLanguage, onLanguageChange, fmtDateTime, fmtDate, fmtShortDateTime, locale, lang } from './i18n.js?v=2.0.0';
+import { t, num, errorText, setLanguage, storedLanguage, onLanguageChange, fmtDateTime, fmtDate, fmtShortDateTime, locale, lang } from './i18n.js?v=2.1.0';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -498,7 +498,11 @@ function printDialog(j, keep = false) {
     const h = document.createElement('h3'); h.textContent = t('pd.aceSlots'); target.appendChild(h);
     (j.filaments || []).forEach((f) => {
       const z = document.createElement('div'); z.className = 'row';
-      const fl = document.createElement('span'); fl.className = 'swatch'; fl.style.background = f.color; fl.title = f.color;
+      const fl = document.createElement('span'); fl.className = 'swatch'; fl.style.background = f.color; fl.title = t('pd.sliceColor', { color: f.color });
+      // Colour of the chosen slot (2.1.0): follows the selection; the arrow only when it differs from the sliced colour
+      const arrow = document.createElement('span'); arrow.className = 'pd-arrow'; arrow.setAttribute('aria-hidden', 'true'); arrow.textContent = '→';
+      const fs = document.createElement('span'); fs.className = 'swatch';
+      const fsText = document.createElement('span'); fsText.className = 'sr-only';
       const sid = `pd-ace-${f.index}`;
       const l = document.createElement('label'); l.htmlFor = sid; l.textContent = t('pd.filament', { n: f.index + 1, type: f.type });
       const s = document.createElement('select'); s.id = sid; s.dataset.index = f.index; s.className = 'ace-select';
@@ -518,8 +522,29 @@ function printDialog(j, keep = false) {
         const sp = spools.find((x) => x.slot === Number(s.value)); const need = Number(f.grams || (single ? v.filament_g : 0));
         w.textContent = sp && sp.remaining_g !== undefined && need && sp.remaining_g < need ? t('pd.lowSpool', { left: num(Math.round(sp.remaining_g)), need: num(Math.round(need)) }) : '';
       };
-      s.onchange = restCheck; restCheck();
-      z.append(fl, l, s, w); target.appendChild(z);
+      const colorShow = () => {
+        const none = s.value === '';
+        const c = none ? '' : slotColor(Number(s.value));
+        fs.hidden = none; fsText.textContent = none ? '' : t('pd.slotColor', { color: c });
+        if (!none) { fs.style.background = c; fs.title = t('pd.slotColor', { color: c }); }
+        arrow.hidden = none || (f.color || '').toUpperCase() === c.toUpperCase();
+      };
+      // Single colour: the slot chosen here also colours the 3D preview, like the choice in step 2 (2.1.0)
+      s.onchange = () => { restCheck(); colorShow(); if (single && s.value !== '') slotChoose(Number(s.value), false); };
+      restCheck(); colorShow();
+      // Single colour (2.1.0): the slot is chosen only in step 2. The dialog shows it without a selection field, unless the
+      // slot no longer fits (reprint: slot empty or another material), then the field comes back with a hint.
+      const a = s.value === '' ? null : aceSlots.find((x) => x.index === Number(s.value));
+      const fits = a && (!a.type || !f.type || a.type.toUpperCase() === f.type.toUpperCase());
+      if (single && fits) {
+        s.hidden = true;
+        const info = document.createElement('span'); info.textContent = t('pd.printsFrom', { slot: slotName(a.index), type: a.type || f.type || '?' });
+        z.append(fs, fsText, info, s, w);
+      } else {
+        z.append(fl, arrow, fs, fsText, l, s, w);
+        if (single) { const hint = document.createElement('p'); hint.className = 'note'; hint.textContent = t('pd.slotRechoose'); target.appendChild(hint); }
+      }
+      target.appendChild(z);
     });
   } else if (!printerReady) {
     const p = document.createElement('p'); p.className = 'muted'; p.textContent = t('pd.noPrinter'); target.appendChild(p);
