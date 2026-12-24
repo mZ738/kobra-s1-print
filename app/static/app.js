@@ -511,8 +511,10 @@ function printDialog(j, keep = false) {
       const match = aceSlots.find((a) => (a.type || '').toUpperCase() === (f.type || '').toUpperCase());
       const single = (j.filaments || []).length === 1;
       const planned = j.colors && j.colors[f.index] ? j.colors[f.index].slot : null;
-      if (planned !== null && aceSlots.some((a) => a.index === planned)) s.value = planned; // slot chosen per colour when slicing (1.10.0)
-      else if (single && chosenSlot !== null && aceSlots.some((a) => a.index === chosenSlot)) s.value = chosenSlot;
+      // fixed: the slot comes from slicing (step 2) and still exists; otherwise a fallback is only a suggestion
+      let fixed = false;
+      if (planned !== null && aceSlots.some((a) => a.index === planned)) { s.value = planned; fixed = true; } // slot chosen per colour when slicing (1.10.0)
+      else if (single && chosenSlot !== null && aceSlots.some((a) => a.index === chosenSlot)) { s.value = chosenSlot; fixed = true; }
       else if (match) s.value = match.index;
       // rebuilt for the same printer (e.g. language change): keep a slot chosen by hand, if it still exists
       const kept = before && before.printer === printerId ? before.ace[String(f.index)] : undefined;
@@ -535,7 +537,7 @@ function printDialog(j, keep = false) {
       // Single colour (2.1.0): the slot is chosen only in step 2. The dialog shows it without a selection field, unless the
       // slot no longer fits (reprint: slot empty or another material), then the field comes back with a hint.
       const a = s.value === '' ? null : aceSlots.find((x) => x.index === Number(s.value));
-      const fits = a && (!a.type || !f.type || a.type.toUpperCase() === f.type.toUpperCase());
+      const fits = fixed && a && (!a.type || !f.type || a.type.toUpperCase() === f.type.toUpperCase());
       if (single && fits) {
         s.hidden = true;
         const info = document.createElement('span'); info.textContent = t('pd.printsFrom', { slot: slotName(a.index), type: a.type || f.type || '?' });
