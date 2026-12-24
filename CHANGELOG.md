@@ -4,7 +4,7 @@ Versioning follows [SemVer](https://semver.org/): breaking changes bump the majo
 
 ## 2.1.0
 
-- **Single colour: the slot is chosen in one place only.** You pick the ACE slot in step 2 ("Colour"). The print dialog no longer asks again; it shows "Prints from: slot · material" with the slot's colour. Only when that slot no longer fits, for example when reprinting from the history and the slot is now empty or holds another material, the selection field comes back with a short hint.
+- **Single colour: the slot is chosen in one place only.** You pick the ACE slot in step 2 ("Colour"). The print dialog no longer asks again; it shows "Prints from: slot · material" with the slot's colour. Only when that slot no longer fits (it is now empty or holds another material; PLA and PLA+ count as the same), the selection field comes back with a short hint. Reprints of older jobs that have no slot stored keep the selection field, as before.
 - **Print dialog shows the colour of the chosen slot.** Where the dialog still offers a selection (multi-colour, or the case above), the colour of the selected slot is shown next to it and follows the selection at once. An arrow between the two swatches means the slot colour differs from the colour in the slice. Screen readers announce the colours.
 - **3D preview follows the print dialog.** For a single-colour job, choosing another slot in the print dialog also colours the 3D preview, like the choice in step 2.
 

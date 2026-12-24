@@ -16,6 +16,7 @@ setLanguage(storedLanguage());   // until the settings are loaded: last choice o
 const selection = { quality: null, material: null, rotation: 0, supports: 'off' };
 let file = null;
 let curJob = null;
+let slicedJob = null;   // job id of the slice shown in the result (2.1.0): only for it the slot from step 2 is fixed
 let options = null;
 let printerReady = false;
 let aceSlots = [];
@@ -445,7 +446,7 @@ function resultFill(j) {
 }
 function resultShow(j) {
   toStartPage('result');   // after slicing: focus on the result
-  curJob = j;
+  curJob = j; slicedJob = j.job;
   resultFill(j);
   $('result').hidden = false; $('result').classList.remove('appear'); void $('result').offsetWidth; $('result').classList.add('appear');
 }
@@ -512,9 +513,12 @@ function printDialog(j, keep = false) {
       const single = (j.filaments || []).length === 1;
       const planned = j.colors && j.colors[f.index] ? j.colors[f.index].slot : null;
       // fixed: the slot comes from slicing (step 2) and still exists; otherwise a fallback is only a suggestion
+      const fresh = single && j.job === slicedJob && chosenSlot !== null;   // sliced just now with the slot from step 2
+      const hadSlot = planned !== null || fresh;
       let fixed = false;
       if (planned !== null && aceSlots.some((a) => a.index === planned)) { s.value = planned; fixed = true; } // slot chosen per colour when slicing (1.10.0)
-      else if (single && chosenSlot !== null && aceSlots.some((a) => a.index === chosenSlot)) { s.value = chosenSlot; fixed = true; }
+      else if (fresh && aceSlots.some((a) => a.index === chosenSlot)) { s.value = chosenSlot; fixed = true; }
+      else if (single && chosenSlot !== null && aceSlots.some((a) => a.index === chosenSlot)) s.value = chosenSlot;   // suggestion only
       else if (match) s.value = match.index;
       // rebuilt for the same printer (e.g. language change): keep a slot chosen by hand, if it still exists
       const kept = before && before.printer === printerId ? before.ace[String(f.index)] : undefined;
@@ -537,14 +541,16 @@ function printDialog(j, keep = false) {
       // Single colour (2.1.0): the slot is chosen only in step 2. The dialog shows it without a selection field, unless the
       // slot no longer fits (reprint: slot empty or another material), then the field comes back with a hint.
       const a = s.value === '' ? null : aceSlots.find((x) => x.index === Number(s.value));
-      const fits = fixed && a && (!a.type || !f.type || a.type.toUpperCase() === f.type.toUpperCase());
+      // same material family counts as fitting, e.g. PLA and PLA+
+      const A = (a && a.type || '').toUpperCase(); const F = (f.type || '').toUpperCase();
+      const fits = fixed && a && (!A || !F || A.startsWith(F) || F.startsWith(A));
       if (single && fits) {
         s.hidden = true;
         const info = document.createElement('span'); info.textContent = t('pd.printsFrom', { slot: slotName(a.index), type: a.type || f.type || '?' });
         z.append(fs, fsText, info, s, w);
       } else {
         z.append(fl, arrow, fs, fsText, l, s, w);
-        if (single) { const hint = document.createElement('p'); hint.className = 'note'; hint.textContent = t('pd.slotRechoose'); target.appendChild(hint); }
+        if (single && hadSlot) { const hint = document.createElement('p'); hint.className = 'note'; hint.textContent = t('pd.slotRechoose'); target.appendChild(hint); }
       }
       target.appendChild(z);
     });
