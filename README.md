@@ -2,6 +2,8 @@
 
 A small self-hosted web app for the **Anycubic Kobra S1** in **LAN mode**: upload a model, look at it in 3D, slice it with Anycubic Slicer Next on the server, and start the print – from a phone or a desktop browser, without the Anycubic cloud.
 
+It also keeps track of the spools in the **ACE 2 Pro** multi-colour unit (remaining filament, cost per print, drying by material), shows live temperatures, progress and the camera, and handles several printers. It runs as a Docker container on your own server; no Anycubic account and no cloud connection are needed.
+
 > **Not affiliated with, endorsed by or supported by Anycubic.** "Anycubic", "Kobra" and "ACE" are trademarks of their owner and are used here only to describe compatibility.
 
 The user interface is available in **English and German** (settings page, "Sprache / Language"; default: the browser language).
