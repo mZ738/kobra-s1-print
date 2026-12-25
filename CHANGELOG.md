@@ -2,6 +2,15 @@
 
 Versioning follows [SemVer](https://semver.org/): breaking changes bump the major version, features the minor version, fixes the patch version.
 
+## 2.3.0
+
+- **Light and print speed.** The printer card has a light switch and, during a print, Silent / Standard / Sport. Commands as captured on the device in [chrisfore/anycubic_ha_local](https://github.com/chrisfore/anycubic_ha_local) (`light`/`control`, `print`/`update` with `print_speed_mode`).
+- **Automatic drying by humidity.** When the humidity in an ACE reaches a set value, the app starts drying with the temperature for the material and the duration from the settings. After every drying run (automatic or not) the unit is locked for a set time, because the chamber humidity rises by itself as it cools down. Off by default (`auto_dry_humidity` 0); lock 12 h.
+- **Costs per print.** A default price per kg in the settings and an optional price per spool (Manage spools → Price). The history shows the filament cost per print; the price is frozen when the print is booked. Off while the default price is 0.
+- **Statistics page.** Prints, filament, print hours, cancelled prints and costs per month, filament per material. Based on the stored bookings; print time, state and material are stored from this version on.
+- **Timelapse switch in the print dialog** (off by default, hidden if the printer reports no timelapse support). Sends `timelapse.status` 1 at the start; this is not yet tested on a device, and the app does not show the videos.
+- **API:** `POST /api/printer/light/on|off`, `POST /api/printer/speed/{1|2|3}`, `GET /api/stats`, `POST /api/spools/{slot}/price`; the print start takes `timelapse`; bookings carry `print_min`, `state`, `materials`, `price_per_kg` and, in the history, `cost`.
+
 ## 2.2.0
 
 - **Drying temperature per ACE unit, from the material in it.** Each unit gets its own temperature: the value for the material loaded in its slots, e.g. one unit with PLA at 45 °C and another with PETG at 55 °C. With different materials in one unit the lowest value applies, because all spools of a unit share one chamber. Values are set on the settings page (PLA/PLA+/PLA High Speed, PETG, other materials); defaults are the lower end of Anycubic's reference ranges (PLA 45–50 °C, PETG 55–60 °C, unit limit 65 °C, [ACE 2 Pro filament drying guide](https://wiki.anycubic.com/en/fdm-3d-printer/ace-2-pro/filament-drying-guide)). `DRYING_TEMP` is now the default for other materials.

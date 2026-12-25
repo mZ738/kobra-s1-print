@@ -309,7 +309,12 @@ class Printer:
         i = (b.get("info") or {}).get("data") or {}
         t = (b.get("tempature") or {}).get("data") or {}
         ace = (b.get("multiColorBox") or {}).get("data") or {}
-        return {"connected": bool(self._mqtt) and age is not None and age < 60, "error": self.error,
+        # light (2.3.0): the answer to a query carries {lights:[{type:2,status,brightness}]}, the answer to a
+        # control the bare object (anycubic_ha_local, research/PROTOCOL-VALIDATED.md, "Chamber light")
+        ld = (b.get("light") or {}).get("data") or {}
+        lo = (ld.get("lights") or [None])[0] if isinstance(ld.get("lights"), list) else (ld if "status" in ld else None)
+        light = {"on": lo.get("status") == 1, "brightness": lo.get("brightness")} if isinstance(lo, dict) else None
+        return {"light": light, "connected": bool(self._mqtt) and age is not None and age < 60, "error": self.error,
                 "age_s": round(age, 1) if age is not None else None, "bed_clear": self.bed_clear,
                 "print": p, "info": i, "temperature": t, "ace": ace, "ace_flat": flatten_ace(ace)}
 
@@ -345,7 +350,7 @@ class Printer:
             raise PrinterError("upload_rejected", "Upload rejected (code {code}).", code=str(code))
 
     def print_file(self, gcode_path: str, name: str, ace_mapping: list[dict],
-                   leveling: bool = False, vibration: bool = False, flow: bool = False):
+                   leveling: bool = False, vibration: bool = False, flow: bool = False, timelapse: bool = False):
         """Upload the file and start it. ace_mapping: [{paint_index, ams_index, paint_color, ams_color, material_type}]."""
         if not self.bed_clear:
             raise PrinterError("bed_not_confirmed", "Please confirm first that the print bed is clear.")
@@ -360,7 +365,8 @@ class Printer:
                 "filetype": 1, "filesize": size, "md5": md5, "ams_settings": ams,
                 "task_settings": {"auto_leveling": int(leveling), "vibration_compensation": int(vibration),
                                   "flow_calibration": int(flow),
-                                  "timelapse": {"status": 0}, "ai_settings": {"status": 0}}}
+                                  # timelapse status 1 (2.3.0): ASSUMPTION, only status 0 is captured on the device
+                                  "timelapse": {"status": int(timelapse)}, "ai_settings": {"status": 0}}}
         if ace_mapping:
             data["project_type"] = 1
         self.bed_clear = False
@@ -417,6 +423,23 @@ class Printer:
         if action not in ("pause", "resume", "stop"):
             raise PrinterError("unknown_command", "Unknown command.")
         self.send("print", action, {"taskid": "-1"})
+
+    def light(self, on: bool):
+        """Chamber light on/off: light/control {type:2, status, brightness} (anycubic_ha_local, validated)."""
+        answer = self._send_and_wait("light", "control", {"type": 2, "status": int(on), "brightness": 100 if on else 0}, timeout=10)
+        code = (answer or {}).get("code")
+        if code not in (200, None):
+            raise PrinterError("command_rejected", "The printer rejected the command (code {code}).", code=str(code))
+        with self._lock:
+            self.reports["light"] = answer
+
+    def speed(self, mode: int):
+        """Print speed during a print: print/update settings.print_speed_mode 1 silent, 2 standard, 3 sport
+        (anycubic_ha_local, research/PROTOCOL-VALIDATED.md, "Set temps/fans/speed")."""
+        if mode not in (1, 2, 3):
+            raise PrinterError("unknown_command", "Unknown command.")
+        self.send("print", "update", {"taskid": "-1", "settings": {"print_speed_mode": int(mode)}})
+        self.send("info", "query")
 
     def camera_start(self):
         self.send("video", "startCapture")

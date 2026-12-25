@@ -82,7 +82,9 @@ def job_key(p):
     return "f:" + fn if fn else None
 
 
-BOOKING_FIELDS = ("id", "time", "file", "grams", "grams_per_slot", "source", "open", "ignored", "job")
+# print_min, state, materials and price_per_kg since 2.3.0 (statistics and costs); older bookings lack them
+BOOKING_FIELDS = ("id", "time", "file", "grams", "grams_per_slot", "source", "open", "ignored", "job",
+                  "print_min", "state", "materials", "price_per_kg")
 
 
 class SpoolError(KeyError):
@@ -170,6 +172,19 @@ class Spools:
         sp["used_g"] = round(sp["used_g"] + g, 2)
         return round(g, 1)
 
+    def _slot_facts(self, per_slot: dict) -> dict:
+        """Material and price per kg of the spools a booking went to, frozen at booking time (2.3.0)."""
+        materials, prices = {}, {}
+        for slot in per_slot:
+            k = self.d["slots"].get(str(slot))
+            if not k:
+                continue
+            materials[str(slot)] = k.split("|")[0]
+            p = (self.d["spools"].get(k) or {}).get("price_per_kg")
+            if p:
+                prices[str(slot)] = p
+        return {"materials": materials, "price_per_kg": prices}
+
     def _book(self, last, project=None):
         """Book the last finished job exactly once (prints from other sources too, 1.9.0)."""
         task = job_key(last)
@@ -204,9 +219,16 @@ class Spools:
             if run:
                 self.d["run"] = None
             return True
+        try:
+            # print_time of last_project: minutes (ASSUMPTION from live values 2026-12-25: 212 for a 61 g print,
+            # 7 for 1.9 g; seconds would be far too short). The protocol notes of anycubic_ha_local say "s".
+            print_min = int(last.get("print_time") or 0)
+        except (TypeError, ValueError):
+            print_min = 0
         self.d["last"] = {"id": booking_id, "task": task, "job": (run or {}).get("job"), "file": last.get("filename"), "mm": mm,
                           "grams": round(grams(mm, ""), 1), "grams_per_slot": per_slot, "time": time.strftime("%Y-%m-%d %H:%M"),
-                          "source": "app" if (run or {}).get("job") else "external", "open": not per_slot}
+                          "source": "app" if (run or {}).get("job") else "external", "open": not per_slot,
+                          "print_min": print_min, "state": str(last.get("state") or ""), **self._slot_facts(per_slot)}
         self.d["bookings"] = (self.d["bookings"] + [self.d["last"]])[-200:]
         if run:
             self.d["run"] = None
@@ -224,6 +246,7 @@ class Spools:
                 if not self.d["slots"].get(str(slot)):
                     raise SpoolError("slot_empty")
                 b["grams_per_slot"] = {str(slot): self._to_spool(slot, float(b.get("mm") or 0))}
+                b.update(self._slot_facts(b["grams_per_slot"]))
             b["open"] = False
             if (self.d.get("last") or {}).get("id") == booking_id:
                 self.d["last"] = b
@@ -255,6 +278,7 @@ class Spools:
                 if sp:
                     rest = max(0.0, sp["weight_g"] - sp["used_g"])
                     entry.update({"weight_g": sp["weight_g"], "used_g": round(sp["used_g"], 1), "remaining_g": round(rest, 1),
+                                  "price_per_kg": sp.get("price_per_kg"),
                                   "remaining_pct": round(100 * rest / sp["weight_g"]) if sp["weight_g"] else None, "since": sp.get("since")})
                 out.append(entry)
             run = self.d.get("run")
@@ -272,6 +296,16 @@ class Spools:
     def set_weight(self, slot: int, g: float):
         with self._lock:
             self._spool(slot)["weight_g"] = float(g)
+            self._save()
+
+    def set_price(self, slot: int, price):
+        """Price per kg of the spool in this slot (2.3.0); None = the default price from the settings applies."""
+        with self._lock:
+            sp = self._spool(slot)
+            if price:
+                sp["price_per_kg"] = round(float(price), 2)
+            else:
+                sp.pop("price_per_kg", None)
             self._save()
 
     def new_spool(self, slot: int):

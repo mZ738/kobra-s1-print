@@ -586,7 +586,7 @@ $('pd-start').onclick = async () => {
   $('pd-start').disabled = true; $('pd-status').textContent = t('pd.starting');
   try {
     await api(pq('/api/printer/bed-clear', target), { method: 'POST' });
-    const r = await api(`/api/jobs/${curJob.job}/print`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ printer: target, ace, ace_color: aceColor, calibration: { leveling: $('pd-leveling').checked, vibration: $('pd-vibration').checked, flow: $('pd-flow').checked } }) });
+    const r = await api(`/api/jobs/${curJob.job}/print`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ printer: target, ace, ace_color: aceColor, timelapse: $('pd-timelapse').checked, calibration: { leveling: $('pd-leveling').checked, vibration: $('pd-vibration').checked, flow: $('pd-flow').checked } }) });
     const d = r && r.drying;
     const dText = !d ? '' : d.ok ? (d.status === 'already_running' ? ' ' + t('pd.dryingRunning') : ' ' + t('pd.dryingOn', { list: (d.units || []).map((u) => (d.units.length > 1 ? `ACE ${u.unit}: ` : '') + deg(u.temp)).join(', '), h: num(d.minutes / 60) })) : ' ' + t('pd.dryingFailed', { msg: errorText(d.error) });
     $('pd-status').textContent = (printerList.length > 1 ? t('pd.startedOn', { printer: printerName(target) }) : t('pd.started')) + dText; historyLoad(); printerPoll();
@@ -600,7 +600,7 @@ function usageRow(b) {
   const when = fmtShortDateTime(b.time || '');
   const s = document.createElement('span');
   const slots = Object.entries(b.grams_per_slot || {});
-  s.textContent = `${t('history.printed', { when })} · ${grams(b.grams)}${printerList.length > 1 && b.printer ? ' · ' + b.printer : ''}`;
+  s.textContent = `${t('history.printed', { when })} · ${grams(b.grams)}${b.cost !== null && b.cost !== undefined && !b.ignored ? ' · ' + money(b.cost) : ''}${printerList.length > 1 && b.printer ? ' · ' + b.printer : ''}`;
   z.appendChild(s);
   if (b.open && b.printer_id && b.printer_id !== printerId) {
     // slots belong to another printer: assign there
@@ -634,25 +634,63 @@ function usageRow(b) {
 let fromStart = false, startScroll = 0;
 // old bookmarks of 1.x used #verlauf
 if (location.hash === '#verlauf') history.replaceState(null, '', '#history');
+// statistics page since 2.3.0 (#stats), same pattern
 function onHistory() { return location.hash === '#history'; }
-function pageTitle() { document.title = onHistory() ? `${t('history.title')} – ${t('app.title')}` : t('app.title'); }
+function onStats() { return location.hash === '#stats'; }
+let pageFrom = 'h-open';
+function pageTitle() { document.title = onHistory() ? `${t('history.title')} – ${t('app.title')}` : onStats() ? `${t('stats.title')} – ${t('app.title')}` : t('app.title'); }
 function pageShow(focus) {
-  const v = onHistory();
-  if ($('page-history').hidden === !v) return;
-  if (v) startScroll = window.scrollY;
-  $('page-start').hidden = v; $('page-history').hidden = !v;
+  const h = onHistory(), st = onStats(), v = h || st;
+  if ($('page-history').hidden === !h && $('page-stats').hidden === !st) return;
+  if (v && !$('page-start').hidden) startScroll = window.scrollY;
+  $('page-start').hidden = v; $('page-history').hidden = !h; $('page-stats').hidden = !st;
   overviewDraw();
   pageTitle();
-  if (v) { window.scrollTo(0, 0); $('h-title').focus({ preventScroll: true }); historyLoad().catch(() => {}); }
-  else { window.scrollTo(0, startScroll); (typeof focus === 'string' && $(focus) || $('h-open')).focus({ preventScroll: true }); }
+  if (h) { window.scrollTo(0, 0); $('h-title').focus({ preventScroll: true }); historyLoad().catch(() => {}); }
+  else if (st) { window.scrollTo(0, 0); $('st-title').focus({ preventScroll: true }); statsLoad().catch(() => {}); }
+  else { window.scrollTo(0, startScroll); (typeof focus === 'string' && $(focus) || $(pageFrom)).focus({ preventScroll: true }); }
 }
 function toStartPage(focus) {
-  if (!onHistory()) return;
+  if (!onHistory() && !onStats()) return;
   history.replaceState(null, '', location.pathname + location.search); fromStart = false; pageShow(focus);
 }
 window.addEventListener('hashchange', () => pageShow());
-$('h-open').onclick = () => { fromStart = true; location.hash = 'history'; };
+$('h-open').onclick = () => { fromStart = true; pageFrom = 'h-open'; location.hash = 'history'; };
 $('h-back').onclick = () => { if (fromStart) history.back(); else toStartPage(); };
+$('st-open').onclick = () => { fromStart = true; pageFrom = 'st-open'; location.hash = 'stats'; };
+$('st-back').onclick = () => { if (fromStart) history.back(); else toStartPage(); };
+function money(v) {
+  if (v === null || v === undefined) return '';
+  return new Intl.NumberFormat(locale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(v) + ' ' + ((options && options.settings && options.settings.currency) || '€');
+}
+async function statsLoad() {
+  const d = await api('/api/stats');
+  const costs = !!d.costs;
+  const tt = d.total || {};
+  const box = $('st-total'); box.textContent = '';
+  [[t('stats.prints'), num(tt.prints || 0)], [t('stats.grams'), grams(tt.grams || 0)], [t('stats.hours'), num(tt.hours || 0)],
+    [t('stats.cancelled'), num(tt.cancelled || 0)], ...(costs ? [[t('stats.cost'), money(tt.cost || 0)]] : [])].forEach(([k, v]) => {
+    const e = document.createElement('div'); const a = document.createElement('span'); a.className = 'muted'; a.textContent = k;
+    const b = document.createElement('strong'); b.textContent = v; e.append(a, b); box.appendChild(e);
+  });
+  const head = [t('stats.month'), t('stats.prints'), t('stats.grams'), t('stats.hours'), t('stats.cancelled'), ...(costs ? [t('stats.cost')] : [])];
+  const th = $('st-table').tHead; th.textContent = ''; const hr = th.insertRow();
+  head.forEach((x, i) => { const c = document.createElement('th'); c.scope = 'col'; c.textContent = x; if (i) c.className = 'num'; hr.appendChild(c); });
+  const tb = $('st-table').tBodies[0]; tb.textContent = '';
+  (d.months || []).forEach((m) => {
+    const r = tb.insertRow();
+    const [y, mo] = String(m.month).split('-').map(Number);
+    const name = y && mo ? new Intl.DateTimeFormat(locale(), { month: 'long', year: 'numeric' }).format(new Date(y, mo - 1, 1)) : m.month;
+    const c0 = document.createElement('th'); c0.scope = 'row'; c0.textContent = name; r.appendChild(c0);
+    [num(m.prints), grams(m.grams), num(m.hours), num(m.cancelled), ...(costs ? [money(m.cost)] : [])].forEach((v) => { const c = r.insertCell(); c.className = 'num'; c.textContent = v; });
+  });
+  if (!(d.months || []).length) { const r = tb.insertRow(); const c = r.insertCell(); c.colSpan = head.length; c.className = 'muted'; c.textContent = t('stats.none'); }
+  const ul = $('st-materials'); ul.textContent = '';
+  const mats = Object.entries(tt.materials || {}).sort((a, b) => b[1] - a[1]);
+  if (!mats.length) listMessage(ul, t('stats.none'));
+  mats.forEach(([k, g]) => { const li = document.createElement('li'); const a = document.createElement('span'); a.textContent = k === '?' ? t('stats.unknownMaterial') : k; const b = document.createElement('span'); b.className = 'muted'; b.textContent = grams(g); li.append(a, b); ul.appendChild(li); });
+  setText('st-note', t('stats.note', { since: d.since ? fmtDate(d.since.slice(0, 10)) : '–' }));
+}
 
 let historyNr = 0, historyFocus = null;
 async function historyLoad() {
@@ -753,6 +791,29 @@ function stale(yes) {
   $('printer-card').classList.toggle('stale', yes);
   if (yes) stateShow(t('state.noData'), 'offline');
 }
+// Light and print speed (2.3.0)
+let controlBusy = false;
+function controlsShow(z, active, info) {
+  const c = $('p-controls');
+  c.hidden = !z.connected;
+  if (!z.connected) return;
+  const l = $('p-light');
+  l.hidden = !z.light;
+  if (z.light) l.setAttribute('aria-pressed', z.light.on ? 'true' : 'false');
+  const sp = $('p-speed'); sp.hidden = !active;
+  const mode = Number(info.print_speed_mode);
+  sp.querySelectorAll('button').forEach((b) => { b.setAttribute('aria-pressed', Number(b.dataset.mode) === mode ? 'true' : 'false'); b.disabled = controlBusy; });
+  l.disabled = controlBusy;
+}
+async function controlSend(path, ok) {
+  if (controlBusy) return;
+  controlBusy = true; $('p-light').disabled = true;
+  try { await api(pq(path, printerId), { method: 'POST' }); $('announce').textContent = ok; }
+  catch (e) { alert(t('common.error', { msg: e.message })); }
+  finally { controlBusy = false; printerPoll(); }
+}
+$('p-light').onclick = () => { const on = $('p-light').getAttribute('aria-pressed') !== 'true'; controlSend(`/api/printer/light/${on ? 'on' : 'off'}`, on ? t('printer.lightOn') : t('printer.lightOff')); };
+$('p-speed').querySelectorAll('button').forEach((b) => { b.onclick = () => controlSend(`/api/printer/speed/${b.dataset.mode}`, t('printer.speedSet', { mode: b.textContent })); });
 function buttonsShow(visible, raw) {
   const hadFocus = $('p-buttons').contains(document.activeElement);
   $('p-buttons').hidden = !visible;
@@ -825,6 +886,9 @@ async function printerPoll() {
     }
   }
   buttonsShow(active, raw);
+  controlsShow(z, active, info);
+  // timelapse only where the printer reports support (info.features.camera_timelapse_support)
+  $('pd-tl-row').hidden = ((info.features || {}).camera_timelapse_support === false);
   const af = z.ace_flat || {};
   aceUnits = Math.max(1, (af.units || []).length);
   activeSlot = active && Number.isInteger(af.loaded) ? af.loaded : null;
@@ -990,7 +1054,13 @@ async function spoolsLoad() {
         if (!confirm(t('spools.newConfirm', { slot: slotName(sp.slot) }))) return;
         try { await api(pq(`/api/spools/${sp.slot}/new`), { method: 'POST' }); spoolsLoad(); } catch (e) { alert(e.message); }
       };
-      k.append(g, n); li.appendChild(k);
+      const pr = document.createElement('button'); pr.type = 'button'; pr.textContent = sp.price_per_kg ? t('spools.priceIs', { price: money(sp.price_per_kg) }) : t('spools.price');
+      pr.onclick = async () => {
+        const v = prompt(t('spools.pricePrompt', { slot: slotName(sp.slot), currency: (options.settings || {}).currency || '€' }), sp.price_per_kg ? String(sp.price_per_kg) : '');
+        if (v === null) return;
+        try { await api(pq(`/api/spools/${sp.slot}/price`), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ price_per_kg: v.trim() }) }); spoolsLoad.key = ''; spoolsLoad(); } catch (e) { alert(e.message); }
+      };
+      k.append(g, n, pr); li.appendChild(k);
     }
     ul.appendChild(li);
   });
@@ -1311,6 +1381,7 @@ $('s-printer-add').onclick = () => {
 };
 const S_FIELD = { poll_printing_s: 's-poll-printing', poll_idle_s: 's-poll-idle', keep_jobs: 's-keep', language: 's-language',
   drying_temp_pla: 's-dry-pla', drying_temp_petg: 's-dry-petg', drying_temp_other: 's-dry-other', drying_hours: 's-dry-hours',
+  auto_dry_humidity: 's-dry-auto', auto_dry_lock_h: 's-dry-lock', price_per_kg: 's-price', currency: 's-currency',
   default_quality: 's-def-quality', default_material: 's-def-material', visible_qualities: 's-quality', visible_materials: 's-material' };
 function fieldError(field) {
   S.querySelectorAll('[aria-invalid]').forEach((x) => { x.removeAttribute('aria-invalid'); x.setAttribute('aria-describedby', (x.getAttribute('aria-describedby') || '').replace(/\s*s-status/, '').trim()); });
@@ -1330,6 +1401,7 @@ $('s-open').onclick = async () => {
   printersDraw(w.printers || []); $('s-poll-printing').value = w.poll_printing_s; $('s-poll-idle').value = w.poll_idle_s; $('s-keep').value = w.keep_jobs;
   $('s-language').value = w.language || 'auto';
   $('s-dry-pla').value = w.drying_temp_pla; $('s-dry-petg').value = w.drying_temp_petg; $('s-dry-other').value = w.drying_temp_other; $('s-dry-hours').value = w.drying_hours;
+  $('s-dry-auto').value = w.auto_dry_humidity; $('s-dry-lock').value = w.auto_dry_lock_h; $('s-price').value = w.price_per_kg; $('s-currency').value = w.currency;
   selectList($('s-def-quality'), options.quality, w.default_quality);
   selectList($('s-def-material'), options.material, w.default_material);
   checkList($('s-quality'), options.quality, w.visible_qualities, 's-quality-value');
@@ -1348,7 +1420,9 @@ $('s-form').onsubmit = async (ev) => {
     visible_qualities: ticked('s-quality', e0.visible_qualities || []), visible_materials: ticked('s-material', e0.visible_materials || []),
     language: $('s-language').value,
     drying_temp_pla: Number($('s-dry-pla').value), drying_temp_petg: Number($('s-dry-petg').value),
-    drying_temp_other: Number($('s-dry-other').value), drying_hours: Number($('s-dry-hours').value) };
+    drying_temp_other: Number($('s-dry-other').value), drying_hours: Number($('s-dry-hours').value),
+    auto_dry_humidity: Number($('s-dry-auto').value), auto_dry_lock_h: Number($('s-dry-lock').value),
+    price_per_kg: $('s-price').value === '' ? 0 : Number($('s-price').value.replace(',', '.')), currency: $('s-currency').value };
   const s = $('s-save');
   if (s.getAttribute('aria-disabled') === 'true') return;
   s.setAttribute('aria-disabled', 'true'); $('s-status').textContent = ''; fieldError(null);

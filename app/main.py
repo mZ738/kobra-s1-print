@@ -66,7 +66,7 @@ SLICER = os.environ.get("SLICER", "/usr/bin/AnycubicSlicerNext")
 PROFILE_DIR = Path(os.environ.get("PROFILE_DIR", "/usr/share/AnycubicSlicerNext/resources/profiles/Anycubic"))
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 NOZZLE = _env("NOZZLE", "DUESE", "Anycubic Kobra S1 0.4 nozzle")
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 SOURCE = "https://github.com/mZ738/kobra-s1-print"
 AUTH_USER = os.environ.get("AUTH_USER", "").strip()
 AUTH_FILE = _auth_file()
@@ -131,6 +131,11 @@ MESSAGES = {
     "unknown_profile_value": "unknown profile.",
     "select_count": "select at least 1 and at most 12.",
     "invalid_language": "only auto, de or en.",
+    "humidity_range": "0 (off) or 20 to 90.",
+    "expected_number": "number expected.",
+    "currency_length": "1 to 5 characters.",
+    "price_range": "Enter the price per kg (0 to 500, empty = default price).",
+    "command_rejected": "The printer rejected the command (code {code}).",
 }
 
 
@@ -170,17 +175,23 @@ DEFAULTS = {"printers": [{"id": "d1", "name": "Kobra S1", "ip": PRINTER_IP}] if 
             "language": "auto",
             # ACE drying per material (2.2.0); reference values: Anycubic wiki, ACE 2 Pro filament drying guide
             # (PLA/PLA+/PLA High Speed 45-50 C, PETG 55-60 C, 6-8 h, unit limit 65 C); lower end of each range
-            "drying_temp_pla": 45, "drying_temp_petg": 55, "drying_temp_other": DRYING_TEMP, "drying_hours": 6}
+            "drying_temp_pla": 45, "drying_temp_petg": 55, "drying_temp_other": DRYING_TEMP, "drying_hours": 6,
+            # 2.3.0: automatic drying above a humidity (0 = off) with a lock time after every drying run;
+            # default price per kg for costs (0 = no costs shown) and the currency sign
+            "auto_dry_humidity": 0, "auto_dry_lock_h": 12, "price_per_kg": 0, "currency": "€"}
 # English field labels for log lines and the fallback message; the UI has its own labels per language
 FIELD_LABELS = {"printers": "Printers", "ip": "Printer IP address", "poll_printing_s": "Polling interval while printing",
                 "poll_idle_s": "Polling interval otherwise", "keep_jobs": "Stored jobs", "default_quality": "Default quality",
                 "default_material": "Default material", "visible_qualities": "Visible quality levels",
                 "visible_materials": "Visible materials", "language": "Language",
                 "drying_temp_pla": "Drying temperature PLA", "drying_temp_petg": "Drying temperature PETG",
-                "drying_temp_other": "Drying temperature other materials", "drying_hours": "Drying duration without a print"}
+                "drying_temp_other": "Drying temperature other materials", "drying_hours": "Drying duration without a print",
+                "auto_dry_humidity": "Automatic drying from humidity", "auto_dry_lock_h": "Lock after drying",
+                "price_per_kg": "Default price per kg", "currency": "Currency"}
 # Drying: 65 C is the unit's limit (Anycubic wiki); 35 C is the app's own lower bound. 2-24 h as with drying on print start.
 RANGES = {"poll_printing_s": (2, 60), "poll_idle_s": (2, 60), "keep_jobs": (5, 200),
-          "drying_temp_pla": (35, 65), "drying_temp_petg": (35, 65), "drying_temp_other": (35, 65), "drying_hours": (2, 24)}
+          "drying_temp_pla": (35, 65), "drying_temp_petg": (35, 65), "drying_temp_other": (35, 65), "drying_hours": (2, 24),
+          "auto_dry_lock_h": (1, 72)}
 
 
 class SettingsError(ValueError):
@@ -245,6 +256,30 @@ def _check_value(k: str, v, profiles: dict | None = None):
         if v not in LANGUAGES:
             raise SettingsError(k, "invalid_language")
         return v
+    if k == "auto_dry_humidity":   # 0 = off, otherwise 20-90 %
+        if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+            raise SettingsError(k, "expected_integer")
+        try:
+            z = int(v)
+        except (TypeError, ValueError):
+            raise SettingsError(k, "expected_integer")
+        if z != 0 and not 20 <= z <= 90:
+            raise SettingsError(k, "humidity_range")
+        return z
+    if k == "price_per_kg":
+        if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+            raise SettingsError(k, "expected_number")
+        try:
+            z = round(float(str(v).replace(",", ".")), 2)
+        except (TypeError, ValueError):
+            raise SettingsError(k, "expected_number")
+        if not 0 <= z <= 500:
+            raise SettingsError(k, "out_of_range", min=0, max=500)
+        return z
+    if k == "currency":
+        if not isinstance(v, str) or not 1 <= len(v.strip()) <= 5:
+            raise SettingsError(k, "currency_length")
+        return v.strip()
     if k in RANGES:
         if isinstance(v, bool) or not isinstance(v, (int, float, str)):
             raise SettingsError(k, "expected_integer")
@@ -366,6 +401,68 @@ def _choose(request: Request, pid: str | None = None):
 
 
 _apply_settings(_settings())
+
+# --- Automatic drying by humidity (2.3.0) ---
+AUTO_DRY = DATA_DIR / "auto_drying.json"   # last time a unit was seen drying, per printer and unit
+AUTO_DRY_CHECK_S = 60
+
+
+def _auto_dry_once(last: dict, now: float) -> bool:
+    """One pass over all printers and units. A unit that is drying (for whatever reason) starts the lock time
+    anew; a unit above the threshold and outside the lock time is switched on with the temperature of its
+    materials and the duration from the settings. Returns whether `last` changed."""
+    e = _settings()
+    changed = False
+    for pid, printer in list(PRINTERS.items()):
+        z = printer.state()
+        if not z.get("connected"):
+            continue
+        af = z.get("ace_flat") or {}
+        plans = None
+        for u in af.get("units") or []:
+            key = f"{pid}/{u['id']}"
+            ds = u.get("drying_status") or {}
+            if ds.get("status") == 1:
+                last[key] = now
+                changed = True
+                continue
+            limit = e["auto_dry_humidity"]
+            h = u.get("humidity")
+            if not limit or not isinstance(h, (int, float)) or isinstance(h, bool) or h < limit:
+                continue
+            if now - last.get(key, 0) < e["auto_dry_lock_h"] * 3600:
+                continue
+            plans = plans or _drying_plans(af, e)
+            temp = (plans.get(u["id"]) or {}).get("temp", e["drying_temp_other"])
+            last[key] = now   # also on failure: no retry every minute
+            changed = True
+            try:
+                printer.dry({u["id"]: temp}, e["drying_hours"] * 60)
+                log.info("automatic drying: printer %s ACE %s at %s %% humidity, %s C for %s h",
+                         printer.name, u["id"] + 1, h, temp, e["drying_hours"])
+            except Exception as f:
+                log.warning("automatic drying of ACE %s failed: %s", u["id"] + 1, type(f).__name__)
+    return changed
+
+
+def _auto_dry_loop():
+    try:
+        last = json.loads(AUTO_DRY.read_text(encoding="utf-8"))
+        last = last if isinstance(last, dict) else {}
+    except (OSError, ValueError):
+        last = {}
+    while True:
+        time.sleep(AUTO_DRY_CHECK_S)
+        try:
+            if _auto_dry_once(last, time.time()):
+                tmp = AUTO_DRY.with_suffix(".tmp")
+                tmp.write_text(json.dumps(last), encoding="utf-8")
+                tmp.replace(AUTO_DRY)
+        except Exception as f:  # the loop must keep running
+            log.warning("automatic drying: %s", type(f).__name__)
+
+
+threading.Thread(target=_auto_dry_loop, daemon=True, name="auto-dry").start()
 
 
 def _password() -> bytes:
@@ -897,6 +994,59 @@ async def as_printed(request: Request):
     return FileResponse(target, media_type="application/octet-stream")
 
 
+def _cost(b: dict, e: dict | None = None):
+    """Filament cost of one booking (2.3.0): grams per slot x price per kg of the spool at booking time,
+    otherwise the default price. None if no price is known (default price 0 and no spool price)."""
+    e = e or _settings()
+    default = e.get("price_per_kg") or 0
+    prices = b.get("price_per_kg") or {}
+    total, known = 0.0, False
+    for slot, g in (b.get("grams_per_slot") or {}).items():
+        p = prices.get(str(slot)) or default
+        if p and g:
+            total += float(g) / 1000 * float(p)
+            known = True
+    return round(total, 2) if known else None
+
+
+def _stats() -> dict:
+    """Statistics over the stored bookings of all printers (2.3.0), per month: prints, grams, print hours,
+    cancelled prints, grams per material, costs. Ignored bookings do not count. Bookings before 2.3.0
+    carry no print time, state or material; they count with what they have."""
+    e = _settings()
+    months = {}
+    total = {"prints": 0, "grams": 0.0, "hours": 0.0, "cancelled": 0, "cost": 0.0, "materials": {}}
+    oldest = None
+    for pid in list(PRINTERS):
+        for b in _spools_for(pid).all_bookings():
+            if b.get("ignored"):
+                continue
+            t = b.get("time") or ""
+            oldest = min(oldest or t, t) if t else oldest
+            mo = months.setdefault(t[:7] or "?", {"prints": 0, "grams": 0.0, "hours": 0.0, "cancelled": 0, "cost": 0.0, "materials": {}})
+            st = str(b.get("state") or "").lower()
+            per_slot = b.get("grams_per_slot") or {}
+            mats = b.get("materials") or {}
+            for x in (mo, total):
+                x["prints"] += 1
+                x["grams"] += float(b.get("grams") or 0)
+                x["hours"] += (b.get("print_min") or 0) / 60
+                x["cancelled"] += st in ("stoped", "stopped", "canceled", "cancelled", "failed")
+                c = _cost(b, e)
+                x["cost"] += c or 0
+                for slot, g in per_slot.items():
+                    name = mats.get(str(slot)) or "?"
+                    x["materials"][name] = round(x["materials"].get(name, 0) + float(g or 0), 1)
+    def tidy(x):
+        return {**x, "grams": round(x["grams"], 1), "hours": round(x["hours"], 1), "cost": round(x["cost"], 2)}
+    return {"months": [{"month": k, **tidy(v)} for k, v in sorted(months.items(), reverse=True)],
+            "total": tidy(total), "since": oldest, "currency": e["currency"], "costs": bool(e["price_per_kg"]) or None}
+
+
+async def stats(request: Request):
+    return JSONResponse(_stats())
+
+
 async def history(request: Request):
     """Jobs from the app and counted prints in one list (1.11.0). A job carries its bookings;
     prints without a job in the app (other source, or job removed) are entries of their own."""
@@ -904,7 +1054,7 @@ async def history(request: Request):
     bookings = []
     for pid, d in PRINTERS.items():  # all printers; every booking carries the printer name (1.12.0)
         for b in _spools_for(pid).all_bookings():
-            bookings.append({**b, "printer": d.name, "printer_id": pid})
+            bookings.append({**b, "printer": d.name, "printer_id": pid, "cost": _cost(b)})
     bookings.sort(key=lambda b: b.get("time") or "", reverse=True)
     per_job = {}
     for b in bookings:
@@ -1060,7 +1210,7 @@ async def print_job(request: Request):
     try:
         k = d.get("calibration") or {}
         await run_in_threadpool(printer.print_file, str(jd / "plate_1.gcode"), name, mapping,
-                                bool(k.get("leveling")), bool(k.get("vibration")), bool(k.get("flow")))
+                                bool(k.get("leveling")), bool(k.get("vibration")), bool(k.get("flow")), bool(d.get("timelapse")))
     except PrinterError as e:
         spools.reserve({})
         return _printer_error(e)
@@ -1094,6 +1244,31 @@ async def command(request: Request):
         return _no_printer()
     try:
         await run_in_threadpool(printer.command, request.path_params["action"])
+    except PrinterError as e:
+        return _printer_error(e)
+    return JSONResponse({"ok": True})
+
+
+async def light(request: Request):
+    _, printer = _choose(request)
+    if not printer:
+        return _no_printer()
+    state = request.path_params["state"]
+    if state not in ("on", "off"):
+        return _error("invalid_request")
+    try:
+        await run_in_threadpool(printer.light, state == "on")
+    except PrinterError as e:
+        return _printer_error(e)
+    return JSONResponse({"ok": True, "light": printer.state().get("light")})
+
+
+async def speed(request: Request):
+    _, printer = _choose(request)
+    if not printer:
+        return _no_printer()
+    try:
+        await run_in_threadpool(printer.speed, int(request.path_params["mode"]))
     except PrinterError as e:
         return _printer_error(e)
     return JSONResponse({"ok": True})
@@ -1201,6 +1376,19 @@ async def spools_change(request: Request):
             spools.set_weight(slot, g)
         elif request.path_params["action"] == "new":
             spools.new_spool(slot)
+        elif request.path_params["action"] == "price":   # 2.3.0, empty = default price
+            d = await request.json()
+            v = (d if isinstance(d, dict) else {}).get("price_per_kg")
+            if v in (None, "", 0):
+                spools.set_price(slot, None)
+            else:
+                try:
+                    z = float(str(v).replace(",", "."))
+                except ValueError:
+                    return _error("price_range")
+                if not 0 < z <= 500:
+                    return _error("price_range")
+                spools.set_price(slot, z)
         else:
             return Response(status_code=404)
     except (KeyError, ValueError):
@@ -1274,6 +1462,9 @@ app = Starlette(
         Route("/api/printer/command/{action}", command, methods=["POST"]),
         Route("/api/printer/camera", camera),
         Route("/api/printer/ace/{unit:int}/drying/{action}", ace_drying, methods=["POST"]),
+        Route("/api/printer/light/{state}", light, methods=["POST"]),
+        Route("/api/printer/speed/{mode:int}", speed, methods=["POST"]),
+        Route("/api/stats", stats),
         Route("/api/spools", spools_list),
         Route("/api/spools/booking", spools_booking, methods=["POST"]),
         Route("/api/spools/{slot:int}/{action}", spools_change, methods=["POST"]),

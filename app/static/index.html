@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#2563eb">
 <title>3D printing</title>
 <link rel="manifest" href="/static/manifest.webmanifest">
-<link rel="stylesheet" href="/static/style.css?v=2.2.0">
+<link rel="stylesheet" href="/static/style.css?v=2.3.0">
 <script type="importmap">
 { "imports": { "three": "/static/vendor/three/three.module.js", "three/addons/": "/static/vendor/addons/" } }
 </script>
@@ -39,6 +39,10 @@
     </div>
     <div class="buttons" id="p-buttons" hidden>
       <button id="p-pause" data-i18n="printer.pause">Pause</button><button id="p-resume" data-i18n="printer.resume">Resume</button><button id="p-stop" class="danger" data-i18n="printer.stop">Cancel</button>
+    </div>
+    <div class="controls" id="p-controls" hidden>
+      <button type="button" id="p-light" aria-pressed="false"><span data-i18n="printer.light">Light</span></button>
+      <div class="speed" id="p-speed" role="group" aria-labelledby="p-speed-label" hidden><span id="p-speed-label" class="muted" data-i18n="printer.speed">Speed</span><button type="button" data-mode="1" aria-pressed="false" data-i18n="printer.speed1">Silent</button><button type="button" data-mode="2" aria-pressed="false" data-i18n="printer.speed2">Standard</button><button type="button" data-mode="3" aria-pressed="false" data-i18n="printer.speed3">Sport</button></div>
     </div>
     <h3 data-i18n="spools.title">ACE spools</h3>
     <ul id="spools-short" class="spools-short"></ul>
@@ -143,6 +147,8 @@
       <label class="confirm light"><input type="checkbox" id="pd-flow" aria-describedby="h-flow"> <span data-i18n="calib.flowLabel">Calibrate flow</span></label>
       <p class="note indent" id="h-flow" data-i18n="calib.flowNote"></p>
     </details>
+    <div id="pd-tl-row"><label class="confirm light"><input type="checkbox" id="pd-timelapse" aria-describedby="h-timelapse"> <span data-i18n="pd.timelapse">Record a timelapse</span></label>
+      <p class="note indent" id="h-timelapse" data-i18n="pd.timelapseNote"></p></div>
     <p class="note" data-i18n="pd.dryingNote"></p>
     <label class="confirm"><input type="checkbox" id="pd-bed"> <span data-i18n="pd.bedClear">The print bed is empty and clean.</span></label>
     <div class="buttons">
@@ -154,6 +160,17 @@
 
   <section class="card history-btn-card">
     <button type="button" id="h-open" class="history-btn"><span data-i18n="history.title">History</span> <span id="h-count" class="muted"></span><span aria-hidden="true" class="arrow">›</span></button>
+    <button type="button" id="st-open" class="history-btn"><span data-i18n="stats.title">Statistics</span><span aria-hidden="true" class="arrow">›</span></button>
+  </section>
+</main>
+<main id="page-stats" hidden>
+  <div class="page-head"><button type="button" id="st-back" class="back"><span aria-hidden="true">‹</span> <span data-i18n="history.back">Back</span></button><h2 id="st-title" tabindex="-1" data-i18n="stats.title">Statistics</h2></div>
+  <section class="card">
+    <div id="st-total" class="st-total"></div>
+    <div class="table-wrap"><table id="st-table" class="st-table"><caption class="sr-only" data-i18n="stats.perMonth">Per month</caption><thead></thead><tbody></tbody></table></div>
+    <h3 data-i18n="stats.materials">Material</h3>
+    <ul id="st-materials" class="st-materials"></ul>
+    <p class="note" id="st-note"></p>
   </section>
 </main>
 <main id="page-history" hidden>
@@ -201,7 +218,18 @@
         <div><label for="s-dry-petg" data-i18n="settings.dryPetg">PETG (°C)</label><input id="s-dry-petg" aria-describedby="s-dry-note" type="number" min="35" max="65" step="1" inputmode="numeric"></div>
         <div><label for="s-dry-other" data-i18n="settings.dryOther">Other materials (°C)</label><input id="s-dry-other" aria-describedby="s-dry-note" type="number" min="35" max="65" step="1" inputmode="numeric"></div>
         <div><label for="s-dry-hours" data-i18n="settings.dryHours">Duration without a print (h)</label><input id="s-dry-hours" aria-describedby="s-dry-note" type="number" min="2" max="24" step="1" inputmode="numeric"></div>
+        <div><label for="s-dry-auto" data-i18n="settings.dryAuto">Automatically from humidity (%)</label><input id="s-dry-auto" aria-describedby="s-dry-auto-note" type="number" min="0" max="90" step="1" inputmode="numeric"></div>
+        <div><label for="s-dry-lock" data-i18n="settings.dryLock">Lock after drying (h)</label><input id="s-dry-lock" aria-describedby="s-dry-auto-note" type="number" min="1" max="72" step="1" inputmode="numeric"></div>
       </div>
+      <p class="note" id="s-dry-auto-note" data-i18n="settings.dryAutoNote"></p>
+    </fieldset>
+    <fieldset>
+      <legend data-i18n="settings.costs">Costs</legend>
+      <div class="two">
+        <div><label for="s-price" data-i18n="settings.price">Default price per kg</label><input id="s-price" aria-describedby="s-price-note" type="number" min="0" max="500" step="0.01" inputmode="decimal"></div>
+        <div><label for="s-currency" data-i18n="settings.currency">Currency</label><input id="s-currency" aria-describedby="s-price-note" type="text" maxlength="5"></div>
+      </div>
+      <p class="note" id="s-price-note" data-i18n="settings.priceNote"></p>
     </fieldset>
     <fieldset>
       <legend data-i18n="settings.storage">Storage</legend>
@@ -223,6 +251,6 @@
   </form>
 </dialog>
 <footer id="footer"></footer>
-<script type="module" src="/static/app.js?v=2.2.0"></script>
+<script type="module" src="/static/app.js?v=2.3.0"></script>
 </body>
 </html>
