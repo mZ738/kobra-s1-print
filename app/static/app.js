@@ -588,7 +588,7 @@ $('pd-start').onclick = async () => {
     await api(pq('/api/printer/bed-clear', target), { method: 'POST' });
     const r = await api(`/api/jobs/${curJob.job}/print`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ printer: target, ace, ace_color: aceColor, calibration: { leveling: $('pd-leveling').checked, vibration: $('pd-vibration').checked, flow: $('pd-flow').checked } }) });
     const d = r && r.drying;
-    const dText = !d ? '' : d.ok ? (d.status === 'already_running' ? ' ' + t('pd.dryingRunning') : ' ' + t('pd.dryingOn', { temp: num(d.temp), h: num(d.minutes / 60) })) : ' ' + t('pd.dryingFailed', { msg: errorText(d.error) });
+    const dText = !d ? '' : d.ok ? (d.status === 'already_running' ? ' ' + t('pd.dryingRunning') : ' ' + t('pd.dryingOn', { list: (d.units || []).map((u) => (d.units.length > 1 ? `ACE ${u.unit}: ` : '') + deg(u.temp)).join(', '), h: num(d.minutes / 60) })) : ' ' + t('pd.dryingFailed', { msg: errorText(d.error) });
     $('pd-status').textContent = (printerList.length > 1 ? t('pd.startedOn', { printer: printerName(target) }) : t('pd.started')) + dText; historyLoad(); printerPoll();
   } catch (e) { $('pd-status').textContent = t('common.error', { msg: e.message }); pdCheck(); }
 };
@@ -833,6 +833,50 @@ async function printerPoll() {
   if (!$('print-dialog').hidden && curJob && $('print-dialog').dataset.printer === printerId && $('print-dialog').dataset.slots !== slotsKey()) printDialog(curJob);
   pdCheck();
   if (Date.now() - spoolsTime > 10000) { spoolsTime = Date.now(); spoolsLoad(); } else spoolsShort();
+  aceDryDraw(z);
+}
+
+// --- ACE drying per unit (2.2.0): temperature from the materials in the unit, start and stop without a print ---
+let aceDryBusy = false;
+function aceDryDraw(z) {
+  const ul = $('ace-dry');
+  const units = (z.connected && (z.ace_flat || {}).units) || [];
+  ul.hidden = !units.length;
+  if (!units.length) return;
+  const rows = units.map((e) => {
+    const ds = e.drying_status || {}; const plan = e.drying_plan || {};
+    const running = ds.status === 1 && ds.remain_time > 0;
+    return { id: e.id, running, temp: running ? ds.target_temp : plan.temp, left: running ? ds.remain_time : 0, materials: plan.materials || [] };
+  });
+  const key = JSON.stringify([lang(), aceDryBusy, z.drying_hours, rows.map((r) => [r.id, r.running, r.temp, Math.round(r.left / 5), r.materials])]);
+  if (ul.dataset.key === key) return;
+  const focus = document.activeElement && ul.contains(document.activeElement) ? document.activeElement.dataset.unit : null;
+  ul.dataset.key = key; ul.textContent = '';
+  rows.forEach((r) => {
+    const li = document.createElement('li'); if (r.running) li.className = 'running';
+    const name = document.createElement('span'); name.className = 'ad-name';
+    name.textContent = units.length > 1 ? t('dry.unit', { unit: r.id + 1 }) : t('dry.title');
+    const text = document.createElement('span'); text.className = 'ad-text';
+    const what = r.materials.length ? r.materials.join(', ') : t('dry.empty');
+    text.textContent = r.running ? t('dry.running', { temp: deg(r.temp), time: timeText(r.left * 60) })
+      : t('dry.idle', { temp: deg(r.temp), what });
+    const b = document.createElement('button'); b.type = 'button'; b.dataset.unit = String(r.id); b.disabled = aceDryBusy;
+    b.textContent = r.running ? t('dry.stop') : t('dry.start', { h: num(z.drying_hours || 6) });
+    if (units.length > 1) b.setAttribute('aria-label', (r.running ? t('dry.stop') : t('dry.start', { h: num(z.drying_hours || 6) })) + ', ' + t('dry.unit', { unit: r.id + 1 }));
+    b.onclick = () => aceDry(r.id, r.running ? 'stop' : 'start');
+    li.append(name, text, b);
+    ul.appendChild(li);
+  });
+  if (focus !== null) { const f = ul.querySelector(`button[data-unit="${focus}"]`); if (f) f.focus(); }
+}
+async function aceDry(unit, action) {
+  if (aceDryBusy) return;
+  aceDryBusy = true; $('ace-dry').dataset.key = '';
+  try {
+    const r = await api(pq(`/api/printer/ace/${unit}/drying/${action}`, printerId), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    $('announce').textContent = action === 'stop' ? t('dry.stopped', { unit: unit + 1 }) : t('dry.started', { unit: unit + 1, temp: deg(r.temp), h: num(r.hours) });
+  } catch (e) { alert(t('dry.failed', { msg: e.message })); }
+  finally { aceDryBusy = false; $('ace-dry').dataset.key = ''; printerPoll(); }
 }
 
 // --- Spool stock and colour choice ---
@@ -1266,6 +1310,7 @@ $('s-printer-add').onclick = () => {
   printersDraw(data); $(`s-p-${data.length - 1}-name`).focus();
 };
 const S_FIELD = { poll_printing_s: 's-poll-printing', poll_idle_s: 's-poll-idle', keep_jobs: 's-keep', language: 's-language',
+  drying_temp_pla: 's-dry-pla', drying_temp_petg: 's-dry-petg', drying_temp_other: 's-dry-other', drying_hours: 's-dry-hours',
   default_quality: 's-def-quality', default_material: 's-def-material', visible_qualities: 's-quality', visible_materials: 's-material' };
 function fieldError(field) {
   S.querySelectorAll('[aria-invalid]').forEach((x) => { x.removeAttribute('aria-invalid'); x.setAttribute('aria-describedby', (x.getAttribute('aria-describedby') || '').replace(/\s*s-status/, '').trim()); });
@@ -1284,6 +1329,7 @@ $('s-open').onclick = async () => {
   const w = d.values;
   printersDraw(w.printers || []); $('s-poll-printing').value = w.poll_printing_s; $('s-poll-idle').value = w.poll_idle_s; $('s-keep').value = w.keep_jobs;
   $('s-language').value = w.language || 'auto';
+  $('s-dry-pla').value = w.drying_temp_pla; $('s-dry-petg').value = w.drying_temp_petg; $('s-dry-other').value = w.drying_temp_other; $('s-dry-hours').value = w.drying_hours;
   selectList($('s-def-quality'), options.quality, w.default_quality);
   selectList($('s-def-material'), options.material, w.default_material);
   checkList($('s-quality'), options.quality, w.visible_qualities, 's-quality-value');
@@ -1300,7 +1346,9 @@ $('s-form').onsubmit = async (ev) => {
   const data = { printers: printersFromForm(), poll_printing_s: Number($('s-poll-printing').value), poll_idle_s: Number($('s-poll-idle').value),
     keep_jobs: Number($('s-keep').value), default_quality: $('s-def-quality').value, default_material: $('s-def-material').value,
     visible_qualities: ticked('s-quality', e0.visible_qualities || []), visible_materials: ticked('s-material', e0.visible_materials || []),
-    language: $('s-language').value };
+    language: $('s-language').value,
+    drying_temp_pla: Number($('s-dry-pla').value), drying_temp_petg: Number($('s-dry-petg').value),
+    drying_temp_other: Number($('s-dry-other').value), drying_hours: Number($('s-dry-hours').value) };
   const s = $('s-save');
   if (s.getAttribute('aria-disabled') === 'true') return;
   s.setAttribute('aria-disabled', 'true'); $('s-status').textContent = ''; fieldError(null);
