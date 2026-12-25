@@ -307,3 +307,11 @@ footer a { color: var(--accent); }
 .text-btn { justify-self: end; margin-top: -.5rem; min-height: 44px; padding: .25rem .5rem; border: 0; background: none; color: var(--muted); font-size: .875rem; text-decoration: underline; }
 .motion-paused .pimg, .motion-paused .pimg * { animation-play-state: paused !important; }
 @media (max-width: 420px) { .p-img svg { width: 80px; } .p-card { gap: .35rem .5rem; padding: .6rem; } }
+
+/* ACE drying per unit (2.2.0) */
+.ace-dry { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .4rem; }
+.ace-dry li { background: var(--bg); border-radius: 10px; padding: .45rem .6rem; display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .6rem; border: 1px solid transparent; }
+.ace-dry li.running { border-color: var(--accent); }
+.ace-dry .ad-name { font-weight: 600; }
+.ace-dry .ad-text { color: var(--muted); flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+.ace-dry button { margin-left: auto; min-height: 44px; }

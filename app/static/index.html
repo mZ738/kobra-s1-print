@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#2563eb">
 <title>3D printing</title>
 <link rel="manifest" href="/static/manifest.webmanifest">
-<link rel="stylesheet" href="/static/style.css?v=2.1.0">
+<link rel="stylesheet" href="/static/style.css?v=2.2.0">
 <script type="importmap">
 { "imports": { "three": "/static/vendor/three/three.module.js", "three/addons/": "/static/vendor/addons/" } }
 </script>
@@ -42,6 +42,7 @@
     </div>
     <h3 data-i18n="spools.title">ACE spools</h3>
     <ul id="spools-short" class="spools-short"></ul>
+    <ul id="ace-dry" class="ace-dry" hidden></ul>
     <p id="open-note" class="open-note" hidden><span id="open-text"></span> <button type="button" id="open-assign" data-i18n="spools.assign">Assign</button></p>
     <details class="fold" id="f-spools"><summary data-i18n="spools.manage">Manage spools</summary>
       <ul id="spools" class="list spools"></ul>
@@ -193,6 +194,16 @@
       <p class="note" data-i18n="settings.othersNote"></p>
     </fieldset>
     <fieldset>
+      <legend data-i18n="settings.drying">ACE drying</legend>
+      <p class="note" id="s-dry-note" data-i18n="settings.dryingNote"></p>
+      <div class="two">
+        <div><label for="s-dry-pla" data-i18n="settings.dryPla">PLA (°C)</label><input id="s-dry-pla" aria-describedby="s-dry-note" type="number" min="35" max="65" step="1" inputmode="numeric"></div>
+        <div><label for="s-dry-petg" data-i18n="settings.dryPetg">PETG (°C)</label><input id="s-dry-petg" aria-describedby="s-dry-note" type="number" min="35" max="65" step="1" inputmode="numeric"></div>
+        <div><label for="s-dry-other" data-i18n="settings.dryOther">Other materials (°C)</label><input id="s-dry-other" aria-describedby="s-dry-note" type="number" min="35" max="65" step="1" inputmode="numeric"></div>
+        <div><label for="s-dry-hours" data-i18n="settings.dryHours">Duration without a print (h)</label><input id="s-dry-hours" aria-describedby="s-dry-note" type="number" min="2" max="24" step="1" inputmode="numeric"></div>
+      </div>
+    </fieldset>
+    <fieldset>
       <legend data-i18n="settings.storage">Storage</legend>
       <label for="s-keep" data-i18n="field.keep_jobs">Stored jobs</label>
       <input id="s-keep" type="number" min="5" max="200" step="1" inputmode="numeric" aria-describedby="s-keep-note">
@@ -212,6 +223,6 @@
   </form>
 </dialog>
 <footer id="footer"></footer>
-<script type="module" src="/static/app.js?v=2.1.0"></script>
+<script type="module" src="/static/app.js?v=2.2.0"></script>
 </body>
 </html>

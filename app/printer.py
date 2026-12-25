@@ -370,24 +370,26 @@ class Printer:
             raise PrinterError("start_rejected", "The printer rejected the start (code {code}).", code=str(code))
         return answer
 
-    def dry(self, temp: int, minutes: int, units=None) -> str:
+    def dry(self, temps: dict, minutes: int, restart: bool = False) -> str:
         """Switch on ACE drying (multiColorBox/setDry). A drying run in progress is left alone.
         Message format: captured on the device in chrisfore/anycubic_ha_local,
         research/PROTOCOL-VALIDATED.md (example target_temp 45, duration 240 = minutes).
         Drying during a print is explicitly possible there (issue #24).
-        units: ACE units (id) the print uses; None = the first one (1.12.0). One message per unit,
-        because only the single-unit form is confirmed on the device.
+        temps: ACE unit (id) -> target temperature in C; each unit its own value (2.2.0). One message
+        per unit, because only the single-unit form is confirmed on the device.
+        restart: also switch a unit that is already drying (manual start with new values).
         Returns "started" or "already_running"."""
         all_units = (self.state()["ace_flat"] or {}).get("units") or []
         if not all_units:
             raise PrinterError("no_ace", "No ACE reported.")
-        target = [e for e in all_units if e["id"] in units] if units else all_units[:1]
+        target = [e for e in all_units if e["id"] in temps]
         if not target:
             raise PrinterError("ace_unit_missing", "The selected ACE unit does not report.")
         switched_on = False
         for box in target:
-            if (box.get("drying_status") or {}).get("status") == 1:
+            if (box.get("drying_status") or {}).get("status") == 1 and not restart:
                 continue
+            temp = temps[box["id"]]
             data = {"multi_color_box": [{"id": int(box["id"]),
                                          "drying_status": {"status": 1, "target_temp": int(temp), "duration": int(minutes)}}]}
             answer = self._send_and_wait("multiColorBox", "setDry", data, timeout=10)
@@ -397,6 +399,19 @@ class Printer:
             switched_on = True
         self.send("multiColorBox", "getInfo")  # fetch the state with drying_status fresh
         return "started" if switched_on else "already_running"
+
+    def dry_stop(self, unit: int):
+        """Switch off drying of one ACE unit: setDry with status 0. Format from chrisfore/anycubic_ha_local,
+        research/PROTOCOL-VALIDATED.md, table "Control commands - VALIDATED" (ACE drying stop)."""
+        units = (self.state()["ace_flat"] or {}).get("units") or []
+        if not any(e["id"] == unit for e in units):
+            raise PrinterError("ace_unit_missing", "The selected ACE unit does not report.")
+        data = {"multi_color_box": [{"id": int(unit), "drying_status": {"status": 0}}]}
+        answer = self._send_and_wait("multiColorBox", "setDry", data, timeout=10)
+        code = (answer or {}).get("code")
+        if code not in (200, None):
+            raise PrinterError("drying_rejected", "ACE {unit} rejected drying (code {code}).", unit=unit + 1, code=str(code))
+        self.send("multiColorBox", "getInfo")
 
     def command(self, action: str):
         if action not in ("pause", "resume", "stop"):

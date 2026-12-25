@@ -66,7 +66,7 @@ SLICER = os.environ.get("SLICER", "/usr/bin/AnycubicSlicerNext")
 PROFILE_DIR = Path(os.environ.get("PROFILE_DIR", "/usr/share/AnycubicSlicerNext/resources/profiles/Anycubic"))
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 NOZZLE = _env("NOZZLE", "DUESE", "Anycubic Kobra S1 0.4 nozzle")
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 SOURCE = "https://github.com/mZ738/kobra-s1-print"
 AUTH_USER = os.environ.get("AUTH_USER", "").strip()
 AUTH_FILE = _auth_file()
@@ -154,6 +154,9 @@ def _printer_error(e: PrinterError, status: int = 409):
 
 
 # --- Settings (1.11.0): file in DATA_DIR, environment variables are the defaults ---
+# ACE drying for materials without their own value (since 2.2.0 the default of drying_temp_other).
+# 45 C: value of the Anycubic app and in HA, lower end of the manufacturer's range for PLA+ (45-50 C).
+DRYING_TEMP = int(_env("DRYING_TEMP", "TROCKNEN_TEMP", "45"))
 SETTINGS = DATA_DIR / "settings.json"
 # Several printers since 1.12.0: list of {id, name, ip}; PRINTER_IP only pre-fills the first one
 MAX_PRINTERS = 8
@@ -164,13 +167,20 @@ DEFAULTS = {"printers": [{"id": "d1", "name": "Kobra S1", "ip": PRINTER_IP}] if 
             "default_quality": "0.20mm Standard", "default_material": "Anycubic PLA+",
             "visible_qualities": ["0.12mm Standard", "0.20mm Standard", "0.28mm Standard"],
             "visible_materials": ["Anycubic PLA+", "Anycubic PLA", "Anycubic PETG", "Anycubic TPU", "Generic PLA"],
-            "language": "auto"}
+            "language": "auto",
+            # ACE drying per material (2.2.0); reference values: Anycubic wiki, ACE 2 Pro filament drying guide
+            # (PLA/PLA+/PLA High Speed 45-50 C, PETG 55-60 C, 6-8 h, unit limit 65 C); lower end of each range
+            "drying_temp_pla": 45, "drying_temp_petg": 55, "drying_temp_other": DRYING_TEMP, "drying_hours": 6}
 # English field labels for log lines and the fallback message; the UI has its own labels per language
 FIELD_LABELS = {"printers": "Printers", "ip": "Printer IP address", "poll_printing_s": "Polling interval while printing",
                 "poll_idle_s": "Polling interval otherwise", "keep_jobs": "Stored jobs", "default_quality": "Default quality",
                 "default_material": "Default material", "visible_qualities": "Visible quality levels",
-                "visible_materials": "Visible materials", "language": "Language"}
-RANGES = {"poll_printing_s": (2, 60), "poll_idle_s": (2, 60), "keep_jobs": (5, 200)}
+                "visible_materials": "Visible materials", "language": "Language",
+                "drying_temp_pla": "Drying temperature PLA", "drying_temp_petg": "Drying temperature PETG",
+                "drying_temp_other": "Drying temperature other materials", "drying_hours": "Drying duration without a print"}
+# Drying: 65 C is the unit's limit (Anycubic wiki); 35 C is the app's own lower bound. 2-24 h as with drying on print start.
+RANGES = {"poll_printing_s": (2, 60), "poll_idle_s": (2, 60), "keep_jobs": (5, 200),
+          "drying_temp_pla": (35, 65), "drying_temp_petg": (35, 65), "drying_temp_other": (35, 65), "drying_hours": (2, 24)}
 
 
 class SettingsError(ValueError):
@@ -635,9 +645,26 @@ def _build_volume():
 
 
 BUILD_VOLUME = _build_volume()
-# ACE drying with every print that uses the ACE (default).
-# 45 C: value of the Anycubic app and in HA, lower end of the manufacturer's range for PLA+ (45-50 C).
-DRYING_TEMP = int(_env("DRYING_TEMP", "TROCKNEN_TEMP", "45"))
+
+
+def _drying_group(material: str) -> str:
+    """Material group for drying: "pla" (PLA, PLA+, PLA High Speed, PLA-CF ...), "petg" or "other"."""
+    m = (material or "").strip().upper()
+    return "petg" if m.startswith("PETG") else "pla" if m.startswith("PLA") else "other"
+
+
+def _drying_plans(ace_flat: dict, e: dict | None = None) -> dict:
+    """Drying temperature per ACE unit from the materials in its slots (2.2.0).
+    All spools of one unit share one chamber (Anycubic wiki): the lowest value of the loaded materials
+    applies, so no spool gets warmer than its own value. An empty unit gets the value for other materials."""
+    e = e or _settings()
+    plans = {}
+    for u in (ace_flat or {}).get("units") or []:
+        materials = sorted({(s.get("type") or "").strip() for s in (ace_flat or {}).get("slots") or []
+                            if s.get("unit") == u["id"] and (s.get("type") or "").strip()})
+        temps = [e["drying_temp_" + _drying_group(x)] for x in materials] or [e["drying_temp_other"]]
+        plans[u["id"]] = {"temp": min(temps), "materials": materials}
+    return plans
 
 
 def _drying_minutes(print_time: str) -> int:
@@ -951,7 +978,12 @@ async def status(request: Request):
     pid, printer = _choose(request)
     if not printer:
         return JSONResponse({"configured": False})
-    return JSONResponse({"configured": True, "id": pid, "name": printer.name, **printer.state()})
+    z = printer.state()
+    af = dict(z.get("ace_flat") or {})
+    plans = _drying_plans(af)
+    af["units"] = [{**u, "drying_plan": plans.get(u["id"])} for u in af.get("units") or []]
+    return JSONResponse({"configured": True, "id": pid, "name": printer.name, **z, "ace_flat": af,
+                         "drying_hours": _settings()["drying_hours"]})
 
 
 async def all_printers(request: Request):
@@ -1044,8 +1076,11 @@ async def print_job(request: Request):
         minutes = _drying_minutes((i.get("values") or {}).get("print_time", ""))
         try:
             units = {z["ams_index"] // SLOTS_PER_UNIT for z in mapping}
-            result = await run_in_threadpool(printer.dry, DRYING_TEMP, minutes, units)
-            drying = {"ok": True, "status": result, "temp": DRYING_TEMP, "minutes": minutes}
+            plans = _drying_plans(printer.state().get("ace_flat") or {})
+            temps = {u: (plans.get(u) or {}).get("temp", _settings()["drying_temp_other"]) for u in units}
+            result = await run_in_threadpool(printer.dry, temps, minutes)
+            drying = {"ok": True, "status": result, "minutes": minutes,
+                      "units": [{"unit": u + 1, "temp": temps[u]} for u in sorted(temps)]}
         except Exception as e:
             err = e.as_dict() if isinstance(e, PrinterError) else {
                 "code": "exception", "params": {"type": type(e).__name__}, "message": type(e).__name__}
@@ -1062,6 +1097,38 @@ async def command(request: Request):
     except PrinterError as e:
         return _printer_error(e)
     return JSONResponse({"ok": True})
+
+
+async def ace_drying(request: Request):
+    """Start or stop drying of one ACE without a print (2.2.0). Start: temperature from the materials
+    in the unit, duration from the body ({"hours": n}) or the setting drying_hours."""
+    _, printer = _choose(request)
+    if not printer:
+        return _no_printer()
+    unit, action = request.path_params["unit"], request.path_params["action"]
+    if action not in ("start", "stop"):
+        return _error("invalid_request")
+    try:
+        if action == "stop":
+            await run_in_threadpool(printer.dry_stop, unit)
+            return JSONResponse({"ok": True})
+        try:
+            raw = await request.json()
+        except ValueError:
+            raw = {}
+        e = _settings()
+        hours = (raw or {}).get("hours", e["drying_hours"]) if isinstance(raw, dict) else e["drying_hours"]
+        try:
+            hours = _check_value("drying_hours", hours)
+        except SettingsError as f:
+            return _error(f.code, 400, f.params, field="hours", message=str(f))
+        plan = _drying_plans(printer.state().get("ace_flat") or {}, e).get(unit)
+        if plan is None:
+            return _error("ace_unit_missing", 404, message=_message("ace_unit_missing", {}))
+        await run_in_threadpool(printer.dry, {unit: plan["temp"]}, hours * 60, True)
+    except PrinterError as f:
+        return _printer_error(f)
+    return JSONResponse({"ok": True, "temp": plan["temp"], "hours": hours, "materials": plan["materials"]})
 
 
 async def camera(request: Request):
@@ -1206,6 +1273,7 @@ app = Starlette(
         Route("/api/printer/bed-clear", bed_clear, methods=["POST"]),
         Route("/api/printer/command/{action}", command, methods=["POST"]),
         Route("/api/printer/camera", camera),
+        Route("/api/printer/ace/{unit:int}/drying/{action}", ace_drying, methods=["POST"]),
         Route("/api/spools", spools_list),
         Route("/api/spools/booking", spools_booking, methods=["POST"]),
         Route("/api/spools/{slot:int}/{action}", spools_change, methods=["POST"]),

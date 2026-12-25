@@ -59,7 +59,7 @@ The build downloads the Slicer Next `.deb` from Anycubic and three.js/mpegts.js 
 | `KEEP_JOBS` | `30` | Number of sliced jobs kept in `/data/jobs` (default for the settings page) |
 | `MAX_UPLOAD_MB` | `200` | Upload limit |
 | `SLICE_TIMEOUT` | `900` | Seconds before a slice is aborted |
-| `DRYING_TEMP` | `45` | ACE drying temperature (°C) switched on with a print that uses the ACE |
+| `DRYING_TEMP` | `45` | Default of the ACE drying temperature (°C) for materials other than PLA and PETG; since 2.2.0 all drying values are set on the settings page |
 | `NOZZLE` | `Anycubic Kobra S1 0.4 nozzle` | Slicer printer profile (nozzle) used for slicing |
 | `AUTH_USER` | empty | Optional HTTP Basic Auth: user name; without it there is no login |
 | `AUTH_FILE` | `/run/secrets/print_password` | File containing the Basic Auth password |

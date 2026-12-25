@@ -2,6 +2,12 @@
 
 Versioning follows [SemVer](https://semver.org/): breaking changes bump the major version, features the minor version, fixes the patch version.
 
+## 2.2.0
+
+- **Drying temperature per ACE unit, from the material in it.** Each unit gets its own temperature: the value for the material loaded in its slots, e.g. one unit with PLA at 45 °C and another with PETG at 55 °C. With different materials in one unit the lowest value applies, because all spools of a unit share one chamber. Values are set on the settings page (PLA/PLA+/PLA High Speed, PETG, other materials); defaults are the lower end of Anycubic's reference ranges (PLA 45–50 °C, PETG 55–60 °C, unit limit 65 °C, [ACE 2 Pro filament drying guide](https://wiki.anycubic.com/en/fdm-3d-printer/ace-2-pro/filament-drying-guide)). `DRYING_TEMP` is now the default for other materials.
+- **Start and stop drying without a print.** The printer card shows one row per ACE with the planned temperature and the materials, or the running drying with time left, and a button "Dry (n h)" or "Stop drying". The duration is a setting (default 6 h, 2–24 h).
+- **API:** `POST /api/printer/ace/{unit}/drying/start` (optional body `{"hours": n}`) and `.../drying/stop`. The print start response lists the temperature per unit (`drying.units`) instead of one `drying.temp`.
+
 ## 2.1.0
 
 - **Single colour: the slot is chosen in one place only.** You pick the ACE slot in step 2 ("Colour"). The print dialog no longer asks again; it shows "Prints from: slot · material" with the slot's colour. Only when that slot no longer fits (it is now empty or holds another material; PLA and PLA+ count as the same), the selection field comes back with a short hint. Reprints of older jobs that have no slot stored keep the selection field, as before.
