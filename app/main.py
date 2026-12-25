@@ -1009,6 +1009,17 @@ def _cost(b: dict, e: dict | None = None):
     return round(total, 2) if known else None
 
 
+def _print_min(b: dict) -> int:
+    """Print time of a booking in minutes; bookings before 2.3.0 carry it only in their id
+    (task|print_time|length, spools.py _book)."""
+    if b.get("print_min"):
+        return int(b["print_min"])
+    try:
+        return max(0, int(str(b.get("id") or "").split("|")[-2]))
+    except (IndexError, ValueError):
+        return 0
+
+
 def _stats() -> dict:
     """Statistics over the stored bookings of all printers (2.3.0), per month: prints, grams, print hours,
     cancelled prints, grams per material, costs. Ignored bookings do not count. Bookings before 2.3.0
@@ -1030,7 +1041,7 @@ def _stats() -> dict:
             for x in (mo, total):
                 x["prints"] += 1
                 x["grams"] += float(b.get("grams") or 0)
-                x["hours"] += (b.get("print_min") or 0) / 60
+                x["hours"] += _print_min(b) / 60
                 x["cancelled"] += st in ("stoped", "stopped", "canceled", "cancelled", "failed")
                 c = _cost(b, e)
                 x["cost"] += c or 0
